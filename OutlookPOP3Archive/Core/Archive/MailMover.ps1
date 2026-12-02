@@ -667,12 +667,16 @@ function Move-OPAItemsWithLimit {
         [switch]$ARCH6DeferredPolicy,
         [switch]$ConfirmDevLongArchive,
         [string[]]$DeferredEntryIds,
+        [string[]]$DeferredRetryEntryIds,
         [ValidateRange(0,9)][int]$ARCH7dInterruptAfterReturned=0
     )
     if($ARCH7dInterruptAfterReturned -gt 0 -and (-not $ARCH4Batch -or -not $ARCH5Batch -or -not $ARCH6DeferredPolicy -or $Resume -or $Limit -gt 10 -or $Limit -le $ARCH7dInterruptAfterReturned)){throw 'ARCH7d invalid controlled interruption scope.'}
     if($ARCH6DeferredPolicy -and (-not $ARCH5Batch -or $Resume)){throw 'ARCH6f3a requires controlled fresh Archive.'}
     if($ConfirmDevLongArchive -and (-not $ARCH4Batch -or -not $ARCH6DeferredPolicy -or $Resume)){throw 'ARCH8a3 item deferral requires explicit long controlled Archive.'}
     if($DeferredEntryIds -and -not $ARCH6DeferredPolicy){throw 'ARCH6f3a exclusions require deferred policy.'}
+    if($DeferredRetryEntryIds){
+        if(-not $ConfirmDevLongArchive -or -not $ARCH6DeferredPolicy -or @($DeferredRetryEntryIds | Where-Object {$_ -notin $DeferredEntryIds}).Count -gt 0){throw 'ARCH8c7 retry selection requires explicit proven deferred scope.'}
+    }
 
     if(($ARCH5Batch -and -not $ARCH4Batch) -or ($ConfirmComplexAttachments -and (-not $ARCH5Batch -or $Limit -gt 10))){throw 'ARCH5 complex attachments require explicit bounded test batch (1..10).'}
 
@@ -800,6 +804,7 @@ function Move-OPAItemsWithLimit {
         $duplicateIds = @($indexEntries | ForEach-Object { [string]$_.SourceEntryId } | Where-Object { $_ } | Select-Object -Unique)
     }
 
+    $indexedIds=@($duplicateIds)
     if($ARCH6DeferredPolicy){$duplicateIds=@($duplicateIds)+@($DeferredEntryIds)}
 
     # --- Candidate pool ---
@@ -852,6 +857,19 @@ function Move-OPAItemsWithLimit {
             catch {
                 if($ARCH5Batch){throw}
                 Save-OPAArchiveTransaction -Transaction $Transaction -Status 'Running' -Step 'FolderSelectionSkipped' -Message ("Folder selection failed and was skipped: {0} | {1}" -f [string]$folder.FolderPath,$_.Exception.Message) -TargetFolderPath $null
+            }
+        }
+
+        # ARCH8c7: only after complete ordinary selection is empty, release
+        # eligible prior pre-Move skips, never verified index identities.
+        if($ARCH4Batch -and $candidateRows.Count -eq 0 -and $DeferredRetryEntryIds){
+            $retryExclusions=@($indexedIds)+@($DeferredEntryIds | Where-Object {$_ -notin $DeferredRetryEntryIds})
+            foreach($folder in $sourceFolders){
+                $selection=Get-OPAArchiveCandidates -SourceFolder $folder -Limit $Limit -ExcludeEntryIds $retryExclusions -OlderThanCutoff $OlderThanCutoff -Diagnostics
+                if($null -eq $selection -or [int]$selection.SelectionErrors -gt 0 -or [int]$selection.MissingArchiveDate -gt 0){throw 'ARCH8c7 retry selection incomplete.'}
+                foreach($candidate in @($selection.Candidates)){
+                    if([string]$candidate.EntryID -in $DeferredRetryEntryIds -and [string]$candidate.EntryID -notin $indexedIds){$candidateRows.Add($candidate) | Out-Null}
+                }
             }
         }
 

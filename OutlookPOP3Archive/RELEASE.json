@@ -12,6 +12,7 @@
     "AutoWorkerEnabled": false
   },
   "Highlights": [
+    "ARCH8c7 DEV: bounded retry of temporary pre-Move folder and COM read deferrals; 5014 expected tests.",
     "ARCH8c6a DEV: historical all-empty read diagnosis and new pre-Move deferral; 5010 expected tests.",
     "ARCH8c6 DEV: real provider folder names and historical Held recheck; 5008 expected tests.",
     "ARCH8c5 DEV: wait for Outlook reconnect during unlimited RDS Auto; 5003 expected tests.",
@@ -140,7 +141,7 @@
     "BW4k7v2aRealOutlookProviderBehaviorVerified": false,
     "BW4k7v2aProductionWorkerEnabled": false,
     "ExpectedTestContainers": 168,
-    "ExpectedPesterTests": 5010,
+    "ExpectedPesterTests": 5014,
     "ControlledJournalResolutionOptIn": true,
     "BoundedWorkerCanaryDevOptIn": true,
     "BoundedWorkerCanaryReadOnly": true,

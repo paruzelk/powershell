@@ -81,9 +81,42 @@ function Save-OPAARCH6DeferredEvidence {
     if(([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or [IO.File]::ReadAllText($path,[Text.Encoding]::UTF8) -cne ($json+[char]10)){throw 'ARCH6f3a deferred durable readback mismatch.'}
     return $rows.Count
 }
+
+# ARCH8c7: only known pre-claim read/route exceptions are retryable.
+# Never infer that an attachment export failure was not antivirus-related.
+function Test-OPAARCH8c7RetryableReason {
+    param([object]$Row)
+    if([string]$Row.Reason -cin @('FolderRouteUnavailable','SemanticReadUnavailable')){return $true}
+    return ([string]$Row.Reason -ceq 'UnknownItemPreMove' -and [string]$Row.Message -cmatch '^ARCH8a3 item read failed: System\.Runtime\.InteropServices\.(COMException|InvalidComObjectException); HResult=-?\d+$')
+}
+function Get-OPAARCH8c7RetryDecision {
+    [CmdletBinding()]
+    param([Parameter(Mandatory=$true)][object[]]$Rows,[datetimeoffset]$NowUtc=[datetimeoffset]::UtcNow)
+    if($Rows.Count -lt 1 -or $Rows.Count -gt 4){throw 'ARCH8c7 invalid deferred retry history length.'}
+    if($Rows.Count -eq 1 -and -not (Test-OPAARCH8c7RetryableReason -Row $Rows[0])){
+        return [pscustomobject]@{Eligible=$false;MayHaveLaterTerminalDisposition=$false;Attempts=1}
+    }
+    $timed=@(foreach($row in $Rows){
+        $stamp=[datetimeoffset]::MinValue
+        if(-not [datetimeoffset]::TryParse([string]$row.Time,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::None,[ref]$stamp)){throw 'ARCH8c7 invalid deferred retry time.'}
+        [pscustomobject]@{Row=$row;Time=$stamp}
+    })
+    $ordered=@($timed | Sort-Object Time)
+    for($i=1;$i -lt $ordered.Count;$i++){
+        if(-not (Test-OPAARCH8c7RetryableReason -Row $ordered[$i-1].Row) -or
+           ($ordered[$i].Time-$ordered[$i-1].Time).TotalMinutes -lt 30){throw 'ARCH8c7 conflicting or premature repeated deferred identity.'}
+    }
+    $last=$ordered[-1]
+    $mayRetry=($Rows.Count -lt 4 -and (Test-OPAARCH8c7RetryableReason -Row $last.Row))
+    $due=$last.Time.AddMinutes(30)
+    return [pscustomobject]@{Eligible=($mayRetry -and $NowUtc -ge $due);MayHaveLaterTerminalDisposition=$mayRetry;Attempts=$Rows.Count;NextEligibleUtc=$due}
+}
+
 function Get-OPAARCH6DeferredIds {
-    param([string]$SourcePst,[string]$SourceStoreId,[string]$ProfileName,[string]$Directory)
+    param([string]$SourcePst,[string]$SourceStoreId,[string]$ProfileName,[string]$Directory,[switch]$IncludeRetryPlan)
     $seen=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $history=@{};$decisions=@{}
+    $retry=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach($file in @(Get-ChildItem -LiteralPath $Directory -Filter 'ARCH6-deferred-*.jsonl' -File)){
         if(($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'ARCH6f3a redirected deferred ledger.'}
         $raw=[IO.File]::ReadAllText($file.FullName,[Text.UTF8Encoding]::new($false,$true))
@@ -96,8 +129,21 @@ function Get-OPAARCH6DeferredIds {
         if([string]$tx.State.SourcePst -ine $SourcePst){throw 'ARCH6f3a checkpoint source mismatch.'}
         $proof=@(Get-OPAARCH6DeferredProof -Transaction $tx -SourceStoreId $SourceStoreId)
         if($proof.Count -eq 0 -or (ConvertTo-Json -InputObject $proof -Depth 8 -Compress) -cne (ConvertTo-Json -InputObject @($d.Rows) -Depth 8 -Compress)){throw 'ARCH6f3a deferred proof differs from original journals.'}
-        foreach($r in $proof){if(-not $seen.Add([string]$r.EntryId)){throw 'ARCH6f3a repeated deferred identity.'}}
+        foreach($r in $proof){
+            $id=[string]$r.EntryId
+            if(-not $id){throw 'ARCH8c7 empty deferred identity.'}
+            [void]$seen.Add($id)
+            if(-not $history.ContainsKey($id)){$history[$id]=@()}
+            $history[$id]=@($history[$id]+$r)
+        }
     }
+    $now=[datetimeoffset]::UtcNow
+    foreach($id in $history.Keys){
+        $decision=Get-OPAARCH8c7RetryDecision -Rows @($history[$id]) -NowUtc $now
+        $decisions[$id]=$decision
+        if($decision.Eligible){[void]$retry.Add($id)}
+    }
+    $heldSeen=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach($file in @(Get-ChildItem -LiteralPath $Directory -Filter 'ARCH8a3-held-*.json' -File)){
         if(($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'ARCH8a3 redirected hold ledger.'}
         $data=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($file.FullName,[Text.Encoding]::UTF8)) -ErrorAction Stop
@@ -110,9 +156,22 @@ function Get-OPAARCH6DeferredIds {
         $steps=@(Read-OPAARCH4StepRecords -Path (Get-OPAStepJournalPath -Transaction $tx))
         $review=Get-OPAARCH7cInterruptedReview -Transaction $tx -State $state -Steps $steps -ConfirmDevLongArchive
         if(-not $review.RecoveryMarkerPresent -or $review.VerificationHeld -lt 1 -or $state.Reconciled -ne ($state.Returned-$review.VerificationHeld)){throw 'ARCH8a3 hold completion proof invalid.'}
-        foreach($h in @(Get-OPAARCH8a3StateHeldRows -State $state)){if(-not $seen.Add([string]$h.SourceEntryId)){throw 'ARCH8a3 duplicate held identity.'}}
+        foreach($h in @(Get-OPAARCH8a3StateHeldRows -State $state)){
+            $id=[string]$h.SourceEntryId
+            if(-not $heldSeen.Add($id)){throw 'ARCH8a3 duplicate held identity.'}
+            if($seen.Contains($id)){
+                if(-not $decisions.ContainsKey($id) -or -not $decisions[$id].MayHaveLaterTerminalDisposition){throw 'ARCH8a3 duplicate held identity.'}
+                $started=[datetimeoffset]::MinValue
+                if(-not [datetimeoffset]::TryParse([string]$tx.State.Started,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::None,[ref]$started) -or $started -lt $decisions[$id].NextEligibleUtc){throw 'ARCH8c7 Held precedes eligible retry.'}
+            }
+            [void]$seen.Add($id);[void]$retry.Remove($id)
+        }
     }
-    foreach($id in @(Get-OPAARCH6HistoricalThreatIds -SourcePst $SourcePst -SourceStoreId $SourceStoreId -ProfileName $ProfileName -Directory $Directory)){if(-not $seen.Add($id)){throw 'ARCH6f3c2 repeated historical hold identity.'}}
+    foreach($id in @(Get-OPAARCH6HistoricalThreatIds -SourcePst $SourcePst -SourceStoreId $SourceStoreId -ProfileName $ProfileName -Directory $Directory)){
+        if(-not $seen.Add($id) -and (-not $decisions.ContainsKey($id) -or -not $decisions[$id].MayHaveLaterTerminalDisposition -or $heldSeen.Contains($id))){throw 'ARCH6f3c2 repeated historical hold identity.'}
+        [void]$retry.Remove($id)
+    }
+    if($IncludeRetryPlan){return [pscustomobject]@{ExcludedIds=@($seen);RetryIds=@($retry)}}
     return @($seen)
 }
 

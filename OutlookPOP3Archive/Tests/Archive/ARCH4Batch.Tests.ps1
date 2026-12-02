@@ -1894,3 +1894,36 @@ Describe 'ARCH8c6a all-empty read protection' {
         $r.OriginalWitnessSuspect | Should -BeTrue
     }
 }
+
+Describe 'ARCH8c7 retryable pre-Move deferred history' {
+    It 'releases only the specified temporary errors after thirty minutes' {
+        $stamp=[datetimeoffset]'2026-12-02T12:00:00+00:00'
+        foreach($reason in @('FolderRouteUnavailable','SemanticReadUnavailable','UnknownItemPreMove')){
+            $row=[pscustomobject]@{Reason=$reason;Message='ARCH8a3 item read failed: System.Runtime.InteropServices.COMException; HResult=-2147467259';Time=$stamp.ToString('o')}
+            (Get-OPAARCH8c7RetryDecision -Rows @($row) -NowUtc $stamp.AddMinutes(29)).Eligible | Should -BeFalse
+            (Get-OPAARCH8c7RetryDecision -Rows @($row) -NowUtc $stamp.AddMinutes(30)).Eligible | Should -BeTrue
+        }
+    }
+    It 'keeps unknown Move, antivirus, unsupported attachment and ambiguous export permanently excluded' {
+        foreach($reason in @('MoveOutcomeUnknown','AttachmentBlockedByAntivirus','AttachmentQuarantined','AttachmentTypeUnsupported','AttachmentExportFailed','AttachmentPayloadUnavailable','UnknownItemPreMove')){
+            $row=[pscustomobject]@{Reason=$reason;Message='unknown failure';Time='2026-12-02T12:00:00+00:00'}
+            (Get-OPAARCH8c7RetryDecision -Rows @($row) -NowUtc ([datetimeoffset]'2026-12-03T12:00:00+00:00')).Eligible | Should -BeFalse
+        }
+    }
+    It 'allows three additional attempts with a cooldown and keeps a fourth failure excluded' {
+        $stamp=[datetimeoffset]'2026-12-02T12:00:00+00:00'
+        $rows=@(0..3 | ForEach-Object {[pscustomobject]@{Reason='FolderRouteUnavailable';Time=$stamp.AddMinutes(30*$_).ToString('o')}})
+        (Get-OPAARCH8c7RetryDecision -Rows @($rows[0..2]) -NowUtc $stamp.AddHours(2)).Eligible | Should -BeTrue
+        (Get-OPAARCH8c7RetryDecision -Rows $rows -NowUtc $stamp.AddDays(1)).Eligible | Should -BeFalse
+        {Get-OPAARCH8c7RetryDecision -Rows @($rows+$rows[0])} | Should -Throw '*history length*'
+    }
+    It 'validates historical order and never retries after a terminal disposition' {
+        $a=[pscustomobject]@{Reason='SemanticReadUnavailable';Time='2026-12-02T12:00:00+00:00'}
+        $b=[pscustomobject]@{Reason='MoveOutcomeUnknown';Time='2026-12-02T12:30:00+00:00'}
+        (Get-OPAARCH8c7RetryDecision -Rows @($b,$a) -NowUtc ([datetimeoffset]'2026-12-03T12:00:00+00:00')).Eligible | Should -BeFalse
+        $c=[pscustomobject]@{Reason='SemanticReadUnavailable';Time='2026-12-02T13:00:00+00:00'}
+        {Get-OPAARCH8c7RetryDecision -Rows @($a,$b,$c)} | Should -Throw '*conflicting or premature*'
+        $c.Time='2026-12-02T12:01:00+00:00'
+        {Get-OPAARCH8c7RetryDecision -Rows @($a,$c)} | Should -Throw '*conflicting or premature*'
+    }
+}

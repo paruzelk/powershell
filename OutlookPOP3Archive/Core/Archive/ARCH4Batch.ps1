@@ -498,8 +498,13 @@ function Invoke-OPAARCH4Batch {
                 $n=Save-OPAARCH6DeferredEvidence -Transaction $old -SourceStoreId $storeId -ProfileName ([string]$Discovery.Profile)
                 return [pscustomobject]@{Status='DeferredImportCompleted';TransactionId=$ImportDeferredTransaction;Deferred=[int]$n;ProductionReady=$false}
             }
-            $deferredIds=@()
-            if($ARCH6DeferredPolicy){$deferredIds=@(Get-OPAARCH6DeferredIds -SourcePst $source -SourceStoreId $storeId -ProfileName ([string]$Discovery.Profile) -Directory $dir)}
+            $deferredIds=@();$deferredRetryIds=@()
+            if($ARCH6DeferredPolicy){
+                if($ConfirmDevLongArchive){
+                    $retryPlan=Get-OPAARCH6DeferredIds -SourcePst $source -SourceStoreId $storeId -ProfileName ([string]$Discovery.Profile) -Directory $dir -IncludeRetryPlan
+                    $deferredIds=@($retryPlan.ExcludedIds);$deferredRetryIds=@($retryPlan.RetryIds)
+                }else{$deferredIds=@(Get-OPAARCH6DeferredIds -SourcePst $source -SourceStoreId $storeId -ProfileName ([string]$Discovery.Profile) -Directory $dir)}
+            }
             if($folders.Count -eq 0){return [pscustomobject]@{Schema='2.6.5-ARCH4.Status.1';Status='NoEligibleFolders';SourcePst=$source;RestartRequired=$false;AutomaticMoveRetryAllowed=$false;ProductionReady=$false}}
             # Check existing archive paths before the original destination planner can mount one.
             foreach($part in @(Get-OPAArchivePstPartsOnDiskAll -SourcePst $source)){
@@ -519,7 +524,7 @@ function Invoke-OPAARCH4Batch {
             }
             Write-OPAARCH4Pending -Path $pending -Record $pendingRecord
             Save-OPAArchiveTransaction -Transaction $tx -Status Running -Step 'ARCH4 Batch Started' -WriteCheckpoint
-            $moved=Move-OPAItemsWithLimit -Namespace $Session.Namespace -SourceFolders $folders -Transaction $tx -Limit $Limit -ArchiveGrouping $ArchiveGrouping -OlderThanCutoff $cutoff -MaxArchivePstSizeGB $MaxArchivePstSizeGB -SafetyMarginGB $SafetyMarginGB -ARCH4Batch -ARCH5Batch:$ARCH5Batch -ConfirmComplexAttachments:$ConfirmComplexAttachments -ARCH6DeferredPolicy:$ARCH6DeferredPolicy -DeferredEntryIds $deferredIds -ConfirmDevLongArchive:$ConfirmDevLongArchive -ARCH7dInterruptAfterReturned $ARCH7dInterruptAfterReturned
+            $moved=Move-OPAItemsWithLimit -Namespace $Session.Namespace -SourceFolders $folders -Transaction $tx -Limit $Limit -ArchiveGrouping $ArchiveGrouping -OlderThanCutoff $cutoff -MaxArchivePstSizeGB $MaxArchivePstSizeGB -SafetyMarginGB $SafetyMarginGB -ARCH4Batch -ARCH5Batch:$ARCH5Batch -ConfirmComplexAttachments:$ConfirmComplexAttachments -ARCH6DeferredPolicy:$ARCH6DeferredPolicy -DeferredEntryIds $deferredIds -DeferredRetryEntryIds $deferredRetryIds -ConfirmDevLongArchive:$ConfirmDevLongArchive -ARCH7dInterruptAfterReturned $ARCH7dInterruptAfterReturned
             Save-OPAArchiveTransaction -Transaction $tx -Status Running -Step 'ARCH4 Awaiting Restart' -WriteCheckpoint
             Sync-OPAStepJournalStreams
             $state=Get-OPAARCH4ReturnedFromDisk -Transaction $tx -SourceStoreId $storeId
