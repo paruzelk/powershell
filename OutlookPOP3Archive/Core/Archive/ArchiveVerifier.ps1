@@ -20,7 +20,14 @@ function Get-OPAFolderByPath {
             $folders = $cur.Folders
             foreach ($f in @($folders)) {
                 try {
-                    if ($null -eq $next -and [string]$f.Name -ieq [string]$part) { $next = $f }
+                    # A stored FolderPath segment is not necessarily Folder.Name.
+                    # For percent sequences compare the provider's encoded path
+                    # segment, never a decoded string or a literal lookalike.
+                    $matchesPart=if($part -match '%[0-9a-fA-F]{2}'){
+                        $childPathParts=@(([string]$f.FolderPath) -split '\\' | Where-Object {$_})
+                        $childPathParts.Count -gt 0 -and [string]$childPathParts[-1] -ieq [string]$part
+                    }else{[string]$f.Name -ieq [string]$part}
+                    if ($null -eq $next -and $matchesPart) { $next = $f }
                     else { Release-OPAComObject -Object $f }
                 }
                 catch { Release-OPAComObject -Object $f }

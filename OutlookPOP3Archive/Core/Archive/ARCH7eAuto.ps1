@@ -244,7 +244,20 @@ function Invoke-OPAARCH7eAuto {
             if($arch7eRetryDelay -ne 5){$params.RetryDelaySeconds=$arch7eRetryDelay}
             & $arch7eControllerPath @params
         }
-        Invoke-OPAARCH7eSourceSequence -Sources $sourceRows -PendingOwner $arch7eRead -RunSource $arch7eRun -MaxBatchesPerSource $MaxBatchesPerSource -BatchDelaySeconds $BatchDelaySeconds -Record $Record -ConfirmDevLongArchive:$ConfirmDevLongArchive -OutlookReady $arch8c5Ready
+        $autoResult=Invoke-OPAARCH7eSourceSequence -Sources $sourceRows -PendingOwner $arch7eRead -RunSource $arch7eRun -MaxBatchesPerSource $MaxBatchesPerSource -BatchDelaySeconds $BatchDelaySeconds -Record $Record -ConfirmDevLongArchive:$ConfirmDevLongArchive -OutlookReady $arch8c5Ready
+        if($RdsArchiveGroupSid -and $MaxBatchesPerSource -eq 0 -and $autoResult.Status -ceq 'AllSourcesExhausted'){
+            $heldReviews=@(foreach($row in $sourceRows){
+                if(-not [IO.Directory]::Exists($row.Directory) -or @(Get-ChildItem -LiteralPath $row.Directory -Filter 'ARCH8a3-held-*.json' -File).Count -eq 0){continue}
+                try{
+                    if(-not (Get-OPAARCH8bReadyDecision -GroupSid $RdsArchiveGroupSid).MayInvokeAuto){throw 'Outlook not available for optional Held review.'}
+                    $review=& (Join-Path $ProjectRoot 'Core/Diagnostics/Test-OPAHeldArchive.ps1') -SourcePst $row.SourcePst -ProfileName $row.Profile
+                    $review | Add-Member -NotePropertyName SourcePst -NotePropertyValue $row.SourcePst
+                    $review
+                }catch{[pscustomobject]@{SourcePst=$row.SourcePst;Status='HeldReviewDeferred';Detail=$_.Exception.Message}}
+            })
+            $autoResult | Add-Member -NotePropertyName HeldReviews -NotePropertyValue $heldReviews
+        }
+        return $autoResult
     }finally{
         if($null -ne $session){Close-OPAComSession -Session $session}
         if($held){[void]$mutex.ReleaseMutex()}
@@ -328,6 +341,9 @@ function Invoke-OPAARCH7fQuietAuto {
         $arch7fExit=Get-OPAARCH7fExitCode -Result $arch7fResult
         foreach($arch7fSource in @($arch7fResult.Sources)){
             Write-OPAARCH7fDiagnostic -Stream $arch7fStream -Phase Source -Data @{SourcePst=$arch7fSource.SourcePst;Status=$arch7fSource.Status;Verified=$arch7fSource.Verified;Deferred=$arch7fSource.Deferred;Batches=$arch7fSource.Batches;Detail=$arch7fSource.Detail}
+        }
+        if($arch7fResult.PSObject.Properties.Name -contains 'HeldReviews'){
+            foreach($review in @($arch7fResult.HeldReviews)){Write-OPAARCH7fDiagnostic -Stream $arch7fStream -Phase HeldReview -Data $review}
         }
         Write-OPAARCH7fDiagnostic -Stream $arch7fStream -Phase Completed -Data @{Status=$arch7fResult.Status;Verified=$arch7fResult.Verified;Deferred=$arch7fResult.Deferred;ExitCode=$arch7fExit}
     }catch{

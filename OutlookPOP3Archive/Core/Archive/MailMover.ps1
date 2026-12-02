@@ -275,6 +275,7 @@ function Get-OPAArchiveFolder {
         [Parameter(Mandatory=$true)][object]$ArchiveStore,
         [Parameter(Mandatory=$true)][string]$SourceFolderName,
         [string]$SourceFolderPath,
+        [object]$SourceFolderObject,
         [Parameter(Mandatory=$true)][datetime]$ReceivedTime,
         [ValidateSet('None','Year','YearQuarter','YearMonth')][string]$Grouping = 'YearQuarter'
     )
@@ -284,6 +285,7 @@ function Get-OPAArchiveFolder {
         -ReceivedTime $ReceivedTime `
         -SourceFolderName $SourceFolderName `
         -SourceFolderPath $SourceFolderPath `
+        -SourceFolderObject $SourceFolderObject `
         -Grouping $Grouping
 }
 
@@ -446,6 +448,7 @@ function Get-OPAArchiveDestination {
         [ValidateSet('None','Year','YearQuarter','YearMonth')][string]$ArchiveGrouping = 'YearQuarter',
         [string]$SourceFolderName,
         [string]$SourceFolderPath,
+        [object]$SourceFolderObject,
         [string]$AccountEmail,
         # ARCH3m only: forced Part2 route INSIDE the original destination
         # API, accepted with an independently validated ARCH3d fake scope.
@@ -599,7 +602,7 @@ function Get-OPAArchiveDestination {
     $Transaction.State.ArchivePst = [string]$chosen.Path
     $Transaction.State.CurrentArchivePst = [string]$chosen.Path
 
-    $target = Get-OPAArchiveFolder -ArchiveStore $store -SourceFolderName $SourceFolderName -SourceFolderPath $SourceFolderPath -ReceivedTime $ReceivedTime -Grouping $ArchiveGrouping
+    $target = Get-OPAArchiveFolder -ArchiveStore $store -SourceFolderName $SourceFolderName -SourceFolderPath $SourceFolderPath -SourceFolderObject $SourceFolderObject -ReceivedTime $ReceivedTime -Grouping $ArchiveGrouping
     # PST initialization and folder creation allocate physical pages too.
     # Recheck against the measured baseline before permitting Outlook Move.
     $initializedSize = Get-OPAArchivePstSizeBytes -Path ([string]$chosen.Path)
@@ -988,11 +991,13 @@ function Move-OPAItemsWithLimit {
                 [void](Write-OPA265ARCH3dSyntheticBoundary -Operation $arch3dOperation -Stage PrepareIntent)
             }
             $dest = $null
+            $arch8c6FolderArgs=@{}
+            if($folderPath -match '%[0-9a-fA-F]{2}'){$arch8c6FolderArgs.SourceFolderObject=$source}
             try {
                 if($ARCH3mSyntheticForcePart2){
                     $dest = Get-OPAArchiveDestination -Namespace $Namespace -Transaction $Transaction -SourcePst $Transaction.State.SourcePst -ReceivedTime $dt -ItemSize $itemSize -MaxArchivePstSizeGB $MaxArchivePstSizeGB -SafetyMarginGB $SafetyMarginGB -ArchiveGrouping $ArchiveGrouping -SourceFolderName ([string]$source.Name) -SourceFolderPath $folderPath -AccountEmail ([string]$Transaction.State.AccountEmail) -ARCH3mSyntheticPart2Scope $arch3dScope -ARCH3mSyntheticCandidate $candidate -ARCH3mSyntheticExistingParts @($existingArchivePaths)
                 }else{
-                    $dest = Get-OPAArchiveDestination -Namespace $Namespace -Transaction $Transaction -SourcePst $Transaction.State.SourcePst -ReceivedTime $dt -ItemSize $itemSize -MaxArchivePstSizeGB $MaxArchivePstSizeGB -SafetyMarginGB $SafetyMarginGB -ArchiveGrouping $ArchiveGrouping -SourceFolderName ([string]$source.Name) -SourceFolderPath $folderPath -AccountEmail ([string]$Transaction.State.AccountEmail)
+                    $dest = Get-OPAArchiveDestination -Namespace $Namespace -Transaction $Transaction -SourcePst $Transaction.State.SourcePst -ReceivedTime $dt -ItemSize $itemSize -MaxArchivePstSizeGB $MaxArchivePstSizeGB -SafetyMarginGB $SafetyMarginGB -ArchiveGrouping $ArchiveGrouping -SourceFolderName ([string]$source.Name) -SourceFolderPath $folderPath -AccountEmail ([string]$Transaction.State.AccountEmail) @arch8c6FolderArgs
                 }
             }
             catch {
@@ -1035,7 +1040,7 @@ function Move-OPAItemsWithLimit {
                 Assert-OPAARCH4Candidate -Item $item -SourceFolder $source -Candidate $candidate -Cutoff $OlderThanCutoff
             }
             if($ARCH5Batch){
-                Assert-OPAARCH5Route -SourcePst ([string]$Transaction.State.SourcePst) -ArchiveDate $dt -SourceFolderPath $folderPath -TargetFolderPath ([string]$dest.Folder.FolderPath) -ArchivePst ([string]$dest.Path) -Grouping $ArchiveGrouping
+                Assert-OPAARCH5Route -SourcePst ([string]$Transaction.State.SourcePst) -ArchiveDate $dt -SourceFolderPath $folderPath -TargetFolderPath ([string]$dest.Folder.FolderPath) -ArchivePst ([string]$dest.Path) -Grouping $ArchiveGrouping -AllowLocalFolderDeferral:$ConfirmDevLongArchive
                 $itemLocalRead=$true
                 $sourceSemanticWitness = Get-OPA265ARCH2bMailSemanticWitness -Mail $item -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -AllowComplexAttachments:$ConfirmComplexAttachments -AllowLocalExportDeferral:$ARCH6DeferredPolicy
             }else{

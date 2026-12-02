@@ -1832,3 +1832,42 @@ Describe 'ARCH8c3 autonomous terminal Move exception disposition' {
         Test-Path -LiteralPath (Join-Path $dir 'DuplicateIndex.jsonl') | Should -BeFalse
     }
 }
+
+Describe 'ARCH8c6 real folder names and historical Held review' {
+    BeforeAll {. (Join-Path $script:root 'Core/Archive/ARCH8c6HeldReview.ps1')}
+    It 'uses original names for slash, literal percent sequence, and nested backslash' {
+        $parent=[pscustomobject]@{Name='Dept/2020';FolderPath='\\DeptStore\Dept%2F2020';StoreID='S'}
+        $middle=[pscustomobject]@{Name='Literal%2F';FolderPath='\\DeptStore\Dept%2F2020\Literal%252F';StoreID='S';Parent=$parent}
+        $leaf=[pscustomobject]@{Name='A\B';FolderPath='\\DeptStore\Dept%2F2020\Literal%252F\A%5CB';StoreID='S';Parent=$middle}
+        $names=@(Get-OPAARCH8c6FolderNames -SourceFolderPath $leaf.FolderPath -SourceFolderObject $leaf)
+        ($names -join '|') | Should -BeExactly 'Dept/2020|Literal%2F|A\B'
+    }
+    It 'rejects missing or changed real ancestry rather than creating an encoded lookalike' {
+        $leaf=[pscustomobject]@{Name='Wrong';FolderPath='\\Store\Wrong';StoreID='S'}
+        {Get-OPAARCH8c6FolderNames -SourceFolderPath '\\Store\A%2FB' -SourceFolderObject $leaf} | Should -Throw '*FolderRouteUnavailable*'
+        {Get-OPAARCH8c6FolderNames -SourceFolderPath '\\Store\A%2FB'} | Should -Throw '*FolderRouteUnavailable*'
+    }
+    It 'finds the actual encoded provider path and not a literal percent lookalike' {
+        $wrong=[pscustomobject]@{Name='A%2FB';FolderPath='\\Archive\A%252FB'}
+        $right=[pscustomobject]@{Name='A/B';FolderPath='\\Archive\A%2FB'}
+        $rootFolder=[pscustomobject]@{Name='Archive';Folders=@($wrong,$right)}
+        (Get-OPAFolderByPath -Root $rootFolder -RelativePath 'A%2FB').Name | Should -BeExactly 'A/B'
+    }
+    It 'defers local hierarchy mismatch before Move but rejects wrong year or PST' {
+        $o=@{SourcePst='C:\Test\source.pst';ArchiveDate=[datetime]'2021-02-01';SourceFolderPath='\\Store\Inbox\A%2FB';Grouping='YearQuarter';AllowLocalFolderDeferral=$true}
+        {Assert-OPAARCH5Route @o -TargetFolderPath '\\Archive\2021\Q1\Inbox\A%2FB' -ArchivePst 'C:\Test\source.Archive-2021.pst'} | Should -Not -Throw
+        {Assert-OPAARCH5Route @o -TargetFolderPath '\\Archive\2021\Q1\Inbox\A%252FB' -ArchivePst 'C:\Test\source.Archive-2021.pst'} | Should -Throw '*FolderRouteUnavailable*'
+        {Assert-OPAARCH5Route @o -TargetFolderPath '\\Archive\2021\Q1\Inbox\A%252FB' -ArchivePst 'C:\Test\source.Archive-2020.pst'} | Should -Throw '*ArchiveRouteMismatch*'
+        Get-OPAARCH6DeferredReason -Message 'ARCH8c6 FolderRouteUnavailable: destination folder hierarchy differs before Move.' | Should -BeExactly FolderRouteUnavailable
+        Get-OPAARCH6DeferredReason -Message 'ARCH5 ArchiveRouteMismatch: destination year/part or folder hierarchy differs from selected source.' | Should -BeNullOrEmpty
+    }
+    It 'rechecks historical Held without granting Move or rewriting proof, and rejects incomplete review' {
+        $rows=@([pscustomobject]@{SourceEntryId='S1';ArchiveEntryId='A1';ArchivePst='A.pst'},[pscustomobject]@{SourceEntryId='S2';ArchiveEntryId='A2';ArchivePst='A.pst'})
+        $v=[pscustomobject]@{SemanticWitnessRequired=$true;AllRequiredOriginalSemanticWitnessesPresent=$true;ExpectedMoved=2;ExpectedEntryIdsChecked=2;Verified=$false;EntryIdsVerified=$false;MissingEntryIds=@('ARCHIVE_ITEM_NOT_VERIFIED:S2');WarningEntryIds=@()}
+        $r=@(Get-OPAARCH8c6HeldReviewRows -Rows $rows -Verification $v)
+        $r[0].Status | Should -BeExactly Reverified
+        $r[1].Status | Should -BeExactly StillHeld
+        $v.MissingEntryIds=@('SOURCE_FOLDER_UNREADABLE:Inbox')
+        @((Get-OPAARCH8c6HeldReviewRows -Rows $rows -Verification $v) | Where-Object Status -ceq ReviewIncomplete).Count | Should -Be 2
+    }
+}

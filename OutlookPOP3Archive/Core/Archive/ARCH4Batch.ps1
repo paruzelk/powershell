@@ -61,15 +61,22 @@ function Assert-OPAARCH5Route {
           [Parameter(Mandatory=$true)][string]$SourceFolderPath,
           [Parameter(Mandatory=$true)][string]$TargetFolderPath,
           [Parameter(Mandatory=$true)][string]$ArchivePst,
-          [Parameter(Mandatory=$true)][string]$Grouping)
+          [Parameter(Mandatory=$true)][string]$Grouping,[switch]$AllowLocalFolderDeferral)
     $parts=@($TargetFolderPath -split '\\' | Where-Object {$_})
     $relative=($parts | Select-Object -Skip 1) -join '\'
     $expected=Get-OPAArchiveTargetPath -ReceivedTime $ArchiveDate -SourceFolderPath $SourceFolderPath -Grouping $Grouping
     $base=[regex]::Escape([IO.Path]::GetFileNameWithoutExtension($SourcePst))
     $year=$ArchiveDate.Year
-    if($parts.Count -lt 2 -or $relative -ine $expected -or
-       [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($ArchivePst)) -ine [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($SourcePst)) -or
+    if([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($ArchivePst)) -ine [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($SourcePst)) -or
        [IO.Path]::GetFileName($ArchivePst) -inotmatch ('^'+$base+'\.Archive-'+$year+'(?:-\d{2,})?\.pst$')){
+        throw 'ARCH5 ArchiveRouteMismatch: destination year/part or folder hierarchy differs from selected source.'
+    }
+    if($parts.Count -lt 2 -or $relative -ine $expected){
+        $groupParts=@(Get-OPAArchiveGroupParts -Date $ArchiveDate -Grouping $Grouping)
+        $prefix=[string]::Join('\',[string[]]$groupParts)
+        if($AllowLocalFolderDeferral -and $prefix -and $relative.StartsWith($prefix+'\',[StringComparison]::OrdinalIgnoreCase)){
+            throw 'ARCH8c6 FolderRouteUnavailable: destination folder hierarchy differs before Move.'
+        }
         throw 'ARCH5 ArchiveRouteMismatch: destination year/part or folder hierarchy differs from selected source.'
     }
 }

@@ -256,3 +256,7 @@ ARCH8c4 DEV: long Auto may select a fresh batch after an independently completed
 ## ARCH8c5 — 2026-12-02
 
 ARCH8c5 DEV: unlimited group-scoped RDS Auto waits for Outlook absence/not-ready every 30 seconds between batches and after known exited-worker failures with no progress. Re-entry requires observed readiness loss or a changed PID/start-time generation; source profile and original POP3 delivery store are revalidated. Existing pending recovery, worker identity and journal fences remain authoritative. No repeat of unknown Move; no Outlook activation/termination. Startup wait remains configured, finite pilots unchanged. 124 focused tests, 5003/168 expected; CI and actual Outlook reconnect acceptance pending. ProductionReady=False.
+
+## ARCH8c6 — 2026-12-02
+
+ARCH8c6 DEV: actual live Folder.Name ancestry for provider-escaped FolderPath; exact encoded path for verification; local pre-Move folder mismatch in the correct archive year/group deferred while PST/year fences remain. Historical Held read-only recheck uses original completed journal receipts and semantic witnesses; automatic optional review after unlimited RDS Auto exhaustion, or explicit Core/Diagnostics/Test-OPAHeldArchive.ps1. New sidecar report only; original Held, index and Move evidence remain unchanged. 129 focused / 5008 total in 168 containers expected; live acceptance pending. ProductionReady=False.
