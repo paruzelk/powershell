@@ -23,7 +23,8 @@ function Get-OPAARCH7gOutlookDecision {
        [string]$OutlookRows[0].OwnerSid -cne $ExpectedSid -or [int]$OutlookRows[0].ProcessId -le 0){
         return [pscustomobject]@{Status='OutlookIdentityUncertain';ExitCode=30;MayInvokeAuto=$false}
     }
-    return [pscustomobject]@{Status='OutlookPresent';ExitCode=0;MayInvokeAuto=$true}
+    $startTicks=if($OutlookRows[0].PSObject.Properties.Name -contains 'ProcessStartUtcTicks'){[long]$OutlookRows[0].ProcessStartUtcTicks}else{0}
+    return [pscustomobject]@{Status='OutlookPresent';ExitCode=0;MayInvokeAuto=$true;ProcessId=[int]$OutlookRows[0].ProcessId;ProcessStartUtcTicks=$startTicks}
 }
 function Get-OPAARCH7gRuntimeDecision {
     [CmdletBinding()]
@@ -39,7 +40,7 @@ function Get-OPAARCH7gRuntimeDecision {
         foreach($outlook in @(Get-CimInstance -ClassName Win32_Process -Filter "Name='OUTLOOK.EXE' AND SessionId=$sessionId" -ErrorAction Stop)){
             $owner=Invoke-CimMethod -InputObject $outlook -MethodName GetOwnerSid -ErrorAction Stop
             if($owner.ReturnValue -ne 0 -or -not $owner.Sid){throw 'ARCH7g Outlook owner not proven.'}
-            $rows.Add([pscustomobject]@{OwnerSid=[string]$owner.Sid;SessionId=[int]$outlook.SessionId;ProcessId=[int]$outlook.ProcessId})
+            $rows.Add([pscustomobject]@{OwnerSid=[string]$owner.Sid;SessionId=[int]$outlook.SessionId;ProcessId=[int]$outlook.ProcessId;ProcessStartUtcTicks=([datetime]$outlook.CreationDate).ToUniversalTime().Ticks})
         }
         return Get-OPAARCH7gOutlookDecision -ExpectedSid $ExpectedSid -SessionId $sessionId -OutlookRows @($rows.ToArray())
     }finally{$process.Dispose();$identity.Dispose()}

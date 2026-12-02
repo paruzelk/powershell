@@ -1338,6 +1338,69 @@ Describe 'ARCH7e guarded all-POP3 age-only dispatcher' {
         $r.Sources[0].Status | Should -BeExactly StoppedNoProgress
         $r.Sources[0].Attempts | Should -Be 1
     }
+    It 'ARCH8c5 waits through Outlook absence and not-ready then recognizes new process generation' {
+        $script:c5probes=0;$script:c5delays=0;$script:c5notices=0
+        $r=Wait-OPAARCH8c5Outlook -PreviousIdentity '100:1000' -Probe {
+            $script:c5probes++
+            if($script:c5probes -lt 3){[pscustomobject]@{ExitCode=40;MayInvokeAuto=$false}}
+            else{[pscustomobject]@{ExitCode=0;MayInvokeAuto=$true;ProcessId=200;ProcessStartUtcTicks=2000}}
+        } -Delay {$script:c5delays++} -OnWait {$script:c5notices++}
+        $r.Identity | Should -BeExactly '200:2000'
+        $r.Changed | Should -BeTrue
+        $r.Waited | Should -BeTrue
+        $script:c5delays | Should -Be 2
+        $script:c5notices | Should -Be 1
+    }
+    It 'ARCH8c5 does not wait on wrong session or group and rejects missing identity' {
+        foreach($code in @(30,41)){
+            {Wait-OPAARCH8c5Outlook -Probe {[pscustomobject]@{ExitCode=$code;MayInvokeAuto=$false}} -Delay {throw 'unexpected delay'}} | Should -Throw '*unsafe session or group*'
+        }
+        {Wait-OPAARCH8c5Outlook -Probe {[pscustomobject]@{ExitCode=0;MayInvokeAuto=$true;ProcessId=0;ProcessStartUtcTicks=0}} -Delay {throw 'unexpected delay'}} | Should -Throw '*generation unavailable*'
+    }
+    It 'ARCH8c5 detects a quick Outlook restart even without observing the absent process' {
+        $r=Wait-OPAARCH8c5Outlook -PreviousIdentity '100:1000' -Probe {[pscustomobject]@{ExitCode=0;MayInvokeAuto=$true;ProcessId=100;ProcessStartUtcTicks=2000}} -Delay {throw 'unexpected delay'}
+        $r.Changed | Should -BeTrue
+        $r.Waited | Should -BeFalse
+        $r=Wait-OPAARCH8c5Outlook -PreviousIdentity '100:2000' -Probe {[pscustomobject]@{ExitCode=0;MayInvokeAuto=$true;ProcessId=100;ProcessStartUtcTicks=2000}} -Delay {throw 'unexpected delay'}
+        $r.Changed | Should -BeFalse
+    }
+    It 'ARCH8c5 resumes pending after a confirmed reconnect and continues remaining mail' {
+        $f=New-ARCH7eFixture
+        $script:c5calls=0;$script:c5ready=0;$script:c5owner=$f.Rows[0]
+        $r=Invoke-OPAARCH7eSourceSequence -Sources @($f.Rows[0]) -MaxBatchesPerSource 0 -ConfirmDevLongArchive -PendingOwner {param($directory,$members) $script:c5owner} -OutlookReady {
+            param($row,$previous)
+            $script:c5ready++
+            if($script:c5ready -eq 1){[pscustomobject]@{Identity='100:1000';Changed=$false}}
+            else{[pscustomobject]@{Identity='200:2000';Changed=($previous -ceq '100:1000')}}
+        } -RunSource {
+            param($row)
+            $script:c5calls++
+            if($script:c5calls -eq 1){New-ARCH7eResult -Status RecoveryAttemptsExhausted}
+            elseif($script:c5calls -eq 2){
+                $script:c5owner=$null
+                New-ARCH7eResult -Status RecoveredPendingBatch -Verified 103 -Deferred 1 -Unprocessed 396 -Batches 1
+            }else{New-ARCH7eResult -Status NoEligibleMessages}
+        }
+        $r.Status | Should -BeExactly AllSourcesExhausted
+        $r.Verified | Should -Be 103
+        $r.Deferred | Should -Be 1
+        $script:c5calls | Should -Be 3
+    }
+    It 'ARCH8c5 blocks failures with unchanged Outlook and never waits after uncertain worker exit' {
+        $f=New-ARCH7eFixture
+        foreach($status in @('RecoveryAttemptsExhausted','ArchiveFailedWithoutPending','WorkerStillRunning','WorkerExitCodeUnavailable','RecoveryExitWithoutEvidence')){
+            $script:c5status=$status;$script:c5calls=0;$script:c5ready=0
+            $r=Invoke-OPAARCH7eSourceSequence -Sources @($f.Rows[0]) -MaxBatchesPerSource 0 -ConfirmDevLongArchive -PendingOwner {param($directory,$members)} -OutlookReady {
+                param($row,$previous)
+                $script:c5ready++
+                [pscustomobject]@{Identity='100:1000';Changed=$false}
+            } -RunSource {param($row) $script:c5calls++;New-ARCH7eResult -Status $script:c5status}
+            $r.Status | Should -BeExactly PartialOrBlocked
+            $r.Sources[0].Status | Should -BeExactly $status
+            $script:c5calls | Should -Be 1
+            $script:c5ready | Should -Be $(if($status -in @('RecoveryAttemptsExhausted','ArchiveFailedWithoutPending')){2}else{1})
+        }
+    }
     It 'ARCH8c4 continues long Auto after a closed empty interruption and reaches exhaustion' {
         $f=New-ARCH7eFixture
         $script:c4calls=0

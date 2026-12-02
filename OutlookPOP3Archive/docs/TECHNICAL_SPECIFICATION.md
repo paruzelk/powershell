@@ -109,3 +109,7 @@ ARCH8c3 DEV: prioritize bulk progress. In long Auto, a single terminal durable M
 ## ARCH8c4 — 2026-12-02
 
 ARCH8c4 DEV: long Auto may select a fresh batch after an independently completed interrupted batch with zero Verified, zero Deferred and a positive Unprocessed count, only after the pending marker is gone. Maximum two additional attempts for consecutive empty recoveries; real progress resets the counter. Explicit finite attempt caps, ordinary short-pilot behavior, unknown worker/Move handling and integrity fences remain unchanged. No claimed Move replay. 119 focused tests, 4998/168 expected. CI and actual Outlook acceptance pending; ProductionReady=False.
+
+## ARCH8c5 — 2026-12-02
+
+ARCH8c5 DEV: unlimited group-scoped RDS Auto waits for Outlook absence/not-ready every 30 seconds between batches and after known exited-worker failures with no progress. Re-entry requires observed readiness loss or a changed PID/start-time generation; source profile and original POP3 delivery store are revalidated. Existing pending recovery, worker identity and journal fences remain authoritative. No repeat of unknown Move; no Outlook activation/termination. Startup wait remains configured, finite pilots unchanged. 124 focused tests, 5003/168 expected; CI and actual Outlook reconnect acceptance pending. ProductionReady=False.

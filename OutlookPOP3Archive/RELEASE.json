@@ -12,6 +12,7 @@
     "AutoWorkerEnabled": false
   },
   "Highlights": [
+    "ARCH8c5 DEV: wait for Outlook reconnect during unlimited RDS Auto; 5003 expected tests.",
     "ARCH8c4 DEV: bounded fresh selection after empty recovery; 4998 expected tests.",
     "ARCH8c3 DEV: terminal Move exception deferred; continue long Auto; 4995 expected tests.",
     "ARCH8c2 DEV: reuse existing named archives without historical journals; preserve all-Held recovery; 4989 tests expected.",
@@ -137,7 +138,7 @@
     "BW4k7v2aRealOutlookProviderBehaviorVerified": false,
     "BW4k7v2aProductionWorkerEnabled": false,
     "ExpectedTestContainers": 168,
-    "ExpectedPesterTests": 4998,
+    "ExpectedPesterTests": 5003,
     "ControlledJournalResolutionOptIn": true,
     "BoundedWorkerCanaryDevOptIn": true,
     "BoundedWorkerCanaryReadOnly": true,

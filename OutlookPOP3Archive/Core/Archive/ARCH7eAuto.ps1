@@ -47,10 +47,31 @@ function Get-OPAARCH7ePendingOwner {
     if($null -eq $checked -or $checked.TransactionId -cne $p.TransactionId -or $checked.SourceStoreId -ine $owners[0].StoreId){throw 'ARCH7e pending changed during owner check.'}
     return $owners[0]
 }
+# ARCH8c5: only a proven Outlook absence/readiness outage or a new process
+# generation authorizes waiting/re-entry. No generic retry of failed workers.
+function Wait-OPAARCH8c5Outlook {
+    [CmdletBinding()]
+    param([scriptblock]$Probe,[scriptblock]$Delay,[string]$PreviousIdentity='', [scriptblock]$OnWait)
+    $waited=$false
+    while($true){
+        $d=& $Probe
+        if($null -eq $d -or @($d).Count -ne 1 -or $d.ExitCode -notin @(0,30,40,41) -or ([bool]$d.MayInvokeAuto -ne ($d.ExitCode -eq 0))){throw 'ARCH8c5 invalid readiness decision.'}
+        if($d.ExitCode -eq 0){
+            if([int]$d.ProcessId -le 0 -or [long]$d.ProcessStartUtcTicks -le 0){throw 'ARCH8c5 Outlook generation unavailable.'}
+            $identity=[string]$d.ProcessId+':'+[string]$d.ProcessStartUtcTicks
+            return [pscustomobject]@{Identity=$identity;Changed=($waited -or ($PreviousIdentity -and $identity -cne $PreviousIdentity));Waited=$waited}
+        }
+        if($d.ExitCode -ne 40){throw ('ARCH8c5 unsafe session or group; exit code '+$d.ExitCode)}
+        if(-not $waited -and $OnWait){& $OnWait}
+        $waited=$true
+        & $Delay
+    }
+}
+
 function Invoke-OPAARCH7eSourceSequence {
     [CmdletBinding()]
     param([AllowEmptyCollection()][object[]]$Sources,[scriptblock]$PendingOwner,[scriptblock]$RunSource,
-          [ValidateRange(0,100)][int]$MaxBatchesPerSource,[ValidateRange(0,300)][int]$BatchDelaySeconds=0,[scriptblock]$Record,[switch]$ConfirmDevLongArchive)
+          [ValidateRange(0,100)][int]$MaxBatchesPerSource,[ValidateRange(0,300)][int]$BatchDelaySeconds=0,[scriptblock]$Record,[switch]$ConfirmDevLongArchive,[scriptblock]$OutlookReady)
     if($MaxBatchesPerSource -eq 0 -and -not $ConfirmDevLongArchive){throw 'ARCH8a unlimited requires explicit long test scope.'}
     $devLiveCap=if($ConfirmDevLongArchive){500}else{10}
     $results=New-Object 'System.Collections.Generic.List[object]'
@@ -73,13 +94,18 @@ function Invoke-OPAARCH7eSourceSequence {
                 $results.Add([pscustomobject]@{SourcePst=$member.SourcePst;Status='NotRunBlocked';Verified=0;Deferred=0;Batches=0})
                 continue
             }
-            $verified=0;$deferred=0;$batches=0;$attempts=0;$status='BatchLimitReached';$last=$null;$detail='';$consecutiveEmptyRecoveries=0
+            $verified=0;$deferred=0;$batches=0;$attempts=0;$status='BatchLimitReached';$last=$null;$detail='';$consecutiveEmptyRecoveries=0;$lastOutlookIdentity=''
             while($MaxBatchesPerSource -eq 0 -or $attempts -lt $MaxBatchesPerSource){
                 try{
                     $current=& $PendingOwner $group.Name $members
                     if($null -ne $current -and $current.SourcePst -ine $member.SourcePst){$status='DirectoryBlocked';$directoryBlocked=$true;break}
                     # Single verified batch per call. Preserve existing controller and
                     # worker identities. Never re-enter Archive after uncertain result.
+                    if($OutlookReady){
+                        $ready=& $OutlookReady $member $lastOutlookIdentity
+                        if($null -eq $ready -or @($ready).Count -ne 1 -or -not $ready.Identity){throw 'ARCH8c5 missing readiness identity.'}
+                        $lastOutlookIdentity=[string]$ready.Identity
+                    }
                     $last=& $RunSource $member
                     $attempts++
                     if($null -eq $last -or @($last).Count -ne 1 -or $last.Schema -cne '2.6.5-ARCH7d.Supervisor.1' -or
@@ -99,6 +125,18 @@ function Invoke-OPAARCH7eSourceSequence {
                     }
                     if($status -cnotin @('BatchLimitReached','RecoveredPendingBatch')){
                         if($status -cnotin @('RecoveryAttemptsExhausted','ArchiveFailedWithoutPending')){throw 'ARCH7e unknown supervisor status.'}
+                        # A known exited worker may have failed because the user
+                        # closed Outlook. Re-enter only after observed loss/change,
+                        # with zero reported progress and the original pending fence.
+                        if($OutlookReady -and $ConfirmDevLongArchive -and $MaxBatchesPerSource -eq 0 -and
+                           [int]$last.Batches -eq 0 -and [int]$last.Verified -eq 0 -and [int]$last.Deferred -eq 0 -and [int]$last.Unprocessed -eq 0){
+                            $ready=& $OutlookReady $member $lastOutlookIdentity
+                            if($null -eq $ready -or @($ready).Count -ne 1 -or -not $ready.Identity){throw 'ARCH8c5 missing reconnect identity.'}
+                            if($ready.Changed){
+                                $lastOutlookIdentity=[string]$ready.Identity
+                                continue
+                            }
+                        }
                         # Known completed worker failure: leave this source blocked.
                         if($null -ne (& $PendingOwner $group.Name $members)){$directoryBlocked=$true}
                         break
@@ -158,7 +196,8 @@ function Invoke-OPAARCH7eAuto {
     . (Join-Path $ProjectRoot 'Core/Archive/ARCH6Orchestration.ps1')
     if($RdsArchiveGroupSid){
         . (Join-Path $ProjectRoot 'Core/Runtime/ARCH7gRds.ps1')
-        if(-not $ConfirmDevLongArchive -or $LongArchiveSourcePst -or -not (Get-OPAARCH8bRuntimeDecision -GroupSid $RdsArchiveGroupSid).MayInvokeAuto){throw 'ARCH8b group dispatcher denied.'}
+        if(-not $ConfirmDevLongArchive -or $LongArchiveSourcePst){throw 'ARCH8b group dispatcher denied.'}
+        if($MaxBatchesPerSource -ne 0 -and -not (Get-OPAARCH8bRuntimeDecision -GroupSid $RdsArchiveGroupSid).MayInvokeAuto){throw 'ARCH8b group dispatcher denied.'}
     }
     $safeUser=(("{0}_{1}" -f [string]$env:USERDOMAIN,[string]$env:USERNAME) -replace '[^A-Za-z0-9_.-]','_')
     $mutex=[Threading.Mutex]::new($false,("Global\OutlookPOP3Archive-ARCH7e-"+$safeUser))
@@ -166,6 +205,9 @@ function Invoke-OPAARCH7eAuto {
     try{
         try{$held=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
         if(-not $held){throw 'ARCH7e another Auto dispatcher is active.'}
+        if($RdsArchiveGroupSid -and $MaxBatchesPerSource -eq 0){
+            [void](Wait-OPAARCH8c5Outlook -Probe {Get-OPAARCH8bReadyDecision -GroupSid $RdsArchiveGroupSid} -Delay {Start-Sleep -Seconds 30})
+        }
         # Release discovery COM objects before launching any worker.
         $session=New-OPAComSession -ProfileName $ProfileName -AttachOnly
         try{$sourceRows=@(Get-OPAARCH7eSourceRows -Namespace $session.Namespace -ProfileName $session.ProfileName)}
@@ -178,14 +220,31 @@ function Invoke-OPAARCH7eAuto {
         if($ConfirmDevLongArchive){$arch7eCommon.ConfirmDevLongArchive=$true;$arch7eCommon.WorkerTimeoutSeconds=3600}
         $arch7eRetryDelay=$RetryDelaySeconds
         $arch7eRead={param($directory,$members) Get-OPAARCH7ePendingOwner -Directory $directory -Sources $members}
+        $arch8c5Ready=$null
+        if($RdsArchiveGroupSid -and $MaxBatchesPerSource -eq 0){
+            $arch8c5Ready={
+                param($row,$previous)
+                $ready=Wait-OPAARCH8c5Outlook -PreviousIdentity $previous -Probe {Get-OPAARCH8bReadyDecision -GroupSid $RdsArchiveGroupSid} -Delay {Start-Sleep -Seconds 30} -OnWait {
+                    if($Record){& $Record 'OutlookWait' $row ([pscustomobject]@{Status='OutlookUnavailable';Verified=0;Deferred=0;Unprocessed=0;LastTransactionId='';LogDirectory='';LastArchiveExitCode=$null})}
+                }
+                if(-not $previous -or $ready.Changed){
+                    $reopened=New-OPAComSession -ProfileName $row.Profile -AttachOnly
+                    try{
+                        $found=@(Get-OPAARCH7eSourceRows -Namespace $reopened.Namespace -ProfileName $reopened.ProfileName | Where-Object {$_.SourcePst -ieq $row.SourcePst -and $_.StoreId -ieq $row.StoreId -and $_.Profile -ieq $row.Profile})
+                        if($found.Count -ne 1){throw 'ARCH8c5 original POP3 delivery store changed; preserve pending.'}
+                    }finally{Close-OPAComSession -Session $reopened}
+                }
+                return $ready
+            }
+        }
         $arch7eRun={
             param($row)
-            if($RdsArchiveGroupSid -and -not (Get-OPAARCH8bRuntimeDecision -GroupSid $RdsArchiveGroupSid).MayInvokeAuto){throw 'ARCH8b session no longer ready; preserve pending.'}
+            if($RdsArchiveGroupSid -and -not $arch8c5Ready -and -not (Get-OPAARCH8bRuntimeDecision -GroupSid $RdsArchiveGroupSid).MayInvokeAuto){throw 'ARCH8b session no longer ready; preserve pending.'}
             $params=$arch7eCommon.Clone();$params.SourcePst=$row.SourcePst;$params.ProfileName=$row.Profile
             if($arch7eRetryDelay -ne 5){$params.RetryDelaySeconds=$arch7eRetryDelay}
             & $arch7eControllerPath @params
         }
-        Invoke-OPAARCH7eSourceSequence -Sources $sourceRows -PendingOwner $arch7eRead -RunSource $arch7eRun -MaxBatchesPerSource $MaxBatchesPerSource -BatchDelaySeconds $BatchDelaySeconds -Record $Record -ConfirmDevLongArchive:$ConfirmDevLongArchive
+        Invoke-OPAARCH7eSourceSequence -Sources $sourceRows -PendingOwner $arch7eRead -RunSource $arch7eRun -MaxBatchesPerSource $MaxBatchesPerSource -BatchDelaySeconds $BatchDelaySeconds -Record $Record -ConfirmDevLongArchive:$ConfirmDevLongArchive -OutlookReady $arch8c5Ready
     }finally{
         if($null -ne $session){Close-OPAComSession -Session $session}
         if($held){[void]$mutex.ReleaseMutex()}
