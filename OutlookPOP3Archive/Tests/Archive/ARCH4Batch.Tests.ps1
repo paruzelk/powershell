@@ -1338,6 +1338,56 @@ Describe 'ARCH7e guarded all-POP3 age-only dispatcher' {
         $r.Sources[0].Status | Should -BeExactly StoppedNoProgress
         $r.Sources[0].Attempts | Should -Be 1
     }
+    It 'ARCH8c4 continues long Auto after a closed empty interruption and reaches exhaustion' {
+        $f=New-ARCH7eFixture
+        $script:c4calls=0
+        $r=Invoke-OPAARCH7eSourceSequence -Sources @($f.Rows[0]) -MaxBatchesPerSource 0 -ConfirmDevLongArchive -PendingOwner {param($directory,$members)} -RunSource {
+            param($row)
+            $script:c4calls++
+            if($script:c4calls -eq 1){New-ARCH7eResult -Status RecoveredPendingBatch -Unprocessed 10 -Batches 1}
+            elseif($script:c4calls -eq 2){New-ARCH7eResult -Status BatchLimitReached -Verified 10 -Batches 1}
+            else{New-ARCH7eResult -Status NoEligibleMessages}
+        }
+        $r.Status | Should -BeExactly AllSourcesExhausted
+        $r.Verified | Should -Be 10
+        $script:c4calls | Should -Be 3
+    }
+    It 'ARCH8c4 bounds consecutive empty recoveries and does not claim exhaustion' {
+        $f=New-ARCH7eFixture
+        $script:c4calls=0
+        $r=Invoke-OPAARCH7eSourceSequence -Sources @($f.Rows[0]) -MaxBatchesPerSource 0 -ConfirmDevLongArchive -PendingOwner {param($directory,$members)} -RunSource {
+            param($row)
+            $script:c4calls++
+            New-ARCH7eResult -Status RecoveredPendingBatch -Unprocessed 10 -Batches 1
+        }
+        $r.Status | Should -BeExactly PartialOrBlocked
+        $r.Sources[0].Status | Should -BeExactly StoppedNoProgress
+        $r.Verified | Should -Be 0
+        $r.Deferred | Should -Be 0
+        $script:c4calls | Should -Be 3
+    }
+    It 'ARCH8c4 preserves the explicit cap and resets the empty recovery counter on progress' {
+        $f=New-ARCH7eFixture
+        $script:c4calls=0
+        $r=Invoke-OPAARCH7eSourceSequence -Sources @($f.Rows[0]) -MaxBatchesPerSource 1 -ConfirmDevLongArchive -PendingOwner {param($directory,$members)} -RunSource {
+            param($row)
+            $script:c4calls++
+            New-ARCH7eResult -Status RecoveredPendingBatch -Unprocessed 10 -Batches 1
+        }
+        $r.Sources[0].Status | Should -BeExactly StoppedNoProgress
+        $script:c4calls | Should -Be 1
+        $script:c4calls=0
+        $r=Invoke-OPAARCH7eSourceSequence -Sources @($f.Rows[0]) -MaxBatchesPerSource 0 -ConfirmDevLongArchive -PendingOwner {param($directory,$members)} -RunSource {
+            param($row)
+            $script:c4calls++
+            if($script:c4calls -in @(1,2,4,5)){New-ARCH7eResult -Status RecoveredPendingBatch -Unprocessed 10 -Batches 1}
+            elseif($script:c4calls -eq 3){New-ARCH7eResult -Status BatchLimitReached -Deferred 1 -Batches 1}
+            else{New-ARCH7eResult -Status NoEligibleMessages}
+        }
+        $r.Status | Should -BeExactly AllSourcesExhausted
+        $r.Deferred | Should -Be 1
+        $script:c4calls | Should -Be 6
+    }
     It 'blocks a burst of attachment export failures and does not report exhaustion' {
         $f=New-ARCH7eFixture
         $r=Invoke-OPAARCH7eSourceSequence -Sources @($f.Rows[0]) -MaxBatchesPerSource 3 -PendingOwner {param($directory,$members)} -RunSource {

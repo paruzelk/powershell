@@ -73,7 +73,7 @@ function Invoke-OPAARCH7eSourceSequence {
                 $results.Add([pscustomobject]@{SourcePst=$member.SourcePst;Status='NotRunBlocked';Verified=0;Deferred=0;Batches=0})
                 continue
             }
-            $verified=0;$deferred=0;$batches=0;$attempts=0;$status='BatchLimitReached';$last=$null;$detail=''
+            $verified=0;$deferred=0;$batches=0;$attempts=0;$status='BatchLimitReached';$last=$null;$detail='';$consecutiveEmptyRecoveries=0
             while($MaxBatchesPerSource -eq 0 -or $attempts -lt $MaxBatchesPerSource){
                 try{
                     $current=& $PendingOwner $group.Name $members
@@ -107,8 +107,16 @@ function Invoke-OPAARCH7eSourceSequence {
                     if([int]$last.Batches -ne 1){throw 'ARCH7e missing completed batch.'}
                     if(-not $ConfirmDevLongArchive -and $null -ne $last.LastBatchResult -and (Test-OPAARCH6ExportFailureBurst -Result $last.LastBatchResult)){$status='StoppedOnExportFailureBurst';break}
                     if(([int]$last.Verified+[int]$last.Deferred) -eq 0){
-                        $status='StoppedNoProgress';break
-                    }
+                        # ARCH8c4: an independently closed, empty interrupted
+                        # batch may be transient. Select a NEW batch only after
+                        # pending is gone; never replay a claimed Move.
+                        $consecutiveEmptyRecoveries++
+                        if(-not $ConfirmDevLongArchive -or $status -cne 'RecoveredPendingBatch' -or
+                           [int]$last.Unprocessed -le 0 -or $consecutiveEmptyRecoveries -ge 3 -or
+                           ($MaxBatchesPerSource -gt 0 -and $attempts -ge $MaxBatchesPerSource)){
+                            $status='StoppedNoProgress';break
+                        }
+                    }else{$consecutiveEmptyRecoveries=0}
                     # After successful interrupted recovery, select a fresh batch
                     # from current source, not the historical unprocessed EntryIDs.
                     $status='BatchLimitReached'
