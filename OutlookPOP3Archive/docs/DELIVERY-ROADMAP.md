@@ -233,3 +233,8 @@
 При недоказанной низкоуровневой MAPI особенности **не порождать новый BW/forensic-билд**, если не обнаружено конкретной пользовательской потери/дубликата/небезопасного recovery. Допускается один ограниченный диагноз, затем решение: изменить последовательность COM, исправить проверку, изолировать тип письма, документировать неподконтрольный provider drift или отложить production только для затронутого сценария. Не возвращать нас к началу пятиформатных опытов.
 
 **Следующее инженерное изменение после ARCH1: основной `Core/Archive/MailMover.ps1` + `ArchiveVerifier.ps1`, а не новый `Core/Diagnostics/BW4k7v2a*.ps1`.**
+
+
+## ARCH8c1 — исправление реального серверного дефекта
+
+ARCH8c1 DEV: real RDS all-Held first batch (10/10 Move receipts, 0 Verified, SenderMismatch); next batch blocked by missing shared index. Proven all-Held history allows fresh selection with in-memory empty index only; no fabricated or empty on-disk index and no promotion of Held. All matching archive parts must have completed durable held receipt evidence; zero verified history and no orphan journals, exact deferred exclusion and source/store scope. SenderMismatch remains strict; direct recorded EntryID+folder+store avoids unrelated fallback scans, logs safe representation and witness-match codes. User archive filename matching unchanged. 5 added regression tests; expected 4984/168. CI and real server recovery pending, ProductionReady=False.

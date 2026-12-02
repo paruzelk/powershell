@@ -1145,3 +1145,8 @@ Correct the two List[string] array conversions flagged in FIX7 CI. No movement l
 - Added fail-closed, read-only traversal of a freshly provisioned account-free Outlook profile's sole default PST before the first pilot folder or template is written. Any preexisting visible MailItem, duplicate/missing folder identity, incomplete child scan or >128 folders/depth 32 prevents CreatePilot.
 - Existing BW4k7v2 OFT explicit InFolder pilot, per-GUID approval, actual StoreID/Parent check, immutable manifest, restart readback and old failed SuiteId quarantine remain mandatory. No MailItem.Move/Send/Delete, no automatic retry, no production Worker dispatch.
 - Added 23 pure Pester tests and separate security policy; planned full 3370 tests/114 containers. Actual Windows CI status is determined only by its own run.
+
+
+## ARCH8c1 DEV — 2026-12-02
+
+ARCH8c1 DEV: real RDS all-Held first batch (10/10 Move receipts, 0 Verified, SenderMismatch); next batch blocked by missing shared index. Proven all-Held history allows fresh selection with in-memory empty index only; no fabricated or empty on-disk index and no promotion of Held. All matching archive parts must have completed durable held receipt evidence; zero verified history and no orphan journals, exact deferred exclusion and source/store scope. SenderMismatch remains strict; direct recorded EntryID+folder+store avoids unrelated fallback scans, logs safe representation and witness-match codes. User archive filename matching unchanged. 5 added regression tests; expected 4984/168. CI and real server recovery pending, ProductionReady=False.

@@ -178,7 +178,8 @@ function Test-OPAArchiveItemFingerprint {
     param(
         [Parameter(Mandatory=$true)][object]$Item,
         [Parameter(Mandatory=$true)][object]$Expected,
-        [switch]$ReportDirectFailure
+        [switch]$ReportDirectFailure,
+        [switch]$DiagnoseSenderMismatch
     )
     # Only the direct recorded-ID probe reports reasons, not fallback scans.
     $reportFailure = {
@@ -190,8 +191,26 @@ function Test-OPAArchiveItemFingerprint {
     if ([int]$Item.Class -ne 43) { & $reportFailure 'ClassMismatch'; return $false }
     # Cheap identity checks precede any attachment SaveAsFile/read/hash work.
     if ([string]$Item.Subject -cne [string]$Expected.Subject) { & $reportFailure 'SubjectMismatch'; return $false }
-    if (-not [string]::IsNullOrWhiteSpace([string]$Expected.Sender) -and
-        [string]$Item.SenderEmailAddress -ine [string]$Expected.Sender) { & $reportFailure 'SenderMismatch'; return $false }
+    if (-not [string]::IsNullOrWhiteSpace([string]$Expected.Sender)) {
+        $actualSender=[string]$Item.SenderEmailAddress
+        if($actualSender -ine [string]$Expected.Sender){
+            $codes=@()
+            if($DiagnoseSenderMismatch -and $ReportDirectFailure){
+                # Privacy-safe metadata only. No raw sender addresses, no
+                # relaxed identity equality and no fabricated witness.
+                $kind=if([string]::IsNullOrWhiteSpace($actualSender)){'DestinationSenderEmpty'}elseif($actualSender.Trim() -ieq ([string]$Expected.Sender).Trim()){'TrimEquivalent'}elseif($actualSender.StartsWith('/O=',[StringComparison]::OrdinalIgnoreCase)){'DestinationExchangeStyle'}elseif($actualSender.Contains('@')){'DestinationAddressLike'}else{'DestinationOtherRepresentation'}
+                $codes=@($kind)
+                if($null -ne $Expected.SourceSemanticWitness -and (Test-OPA265ARCH2bWitnessSchema -Witness $Expected.SourceSemanticWitness)){
+                    $planHash=Get-OPA265ARCH2bTextSha256 -Text ([string]$Expected.Sender)
+                    $actualHash=Get-OPA265ARCH2bTextSha256 -Text $actualSender
+                    $codes+=if($planHash -ceq [string]$Expected.SourceSemanticWitness.SenderSha256){'PlanMatchesSourceWitness'}else{'PlanDiffersFromSourceWitness'}
+                    $codes+=if($actualHash -ceq [string]$Expected.SourceSemanticWitness.SenderSha256){'DestinationMatchesSourceWitness'}else{'DestinationDiffersFromSourceWitness'}
+                }
+            }
+            & $reportFailure 'SenderMismatch' $codes
+            return $false
+        }
+    }
     if (-not [string]::IsNullOrWhiteSpace([string]$Expected.InternetMessageId)) {
         $actualMessageId = [string](Get-OPAInternetMessageId -Item $Item)
         if ($actualMessageId -cne [string]$Expected.InternetMessageId) { & $reportFailure 'InternetMessageIdMismatch'; return $false }
@@ -235,6 +254,7 @@ function Test-OPAArchiveMoves {
         [switch]$RequireSemanticWitness,
         [switch]$RequireSourceAbsentAcrossFolders,
         [switch]$BoundedSourceIdMemory,
+        [switch]$AllowDirectItemHold,
         # Kept as optional legacy parameters; FIX9 callers must pass ExpectedMoves.
         [string[]]$ExpectedEntryIds=@(),
         [string[]]$ExpectedArchiveEntryIds=@(),
@@ -379,22 +399,34 @@ function Test-OPAArchiveMoves {
             $archiveId = [string]$m.ArchiveEntryId
             $verified = $false
             $direct = $null
+            $exactRecordedRoute=$false
             try {
                 $direct = $Namespace.GetItemFromID($archiveId, [string]$store.StoreID)
-                if ($null -ne $direct -and [string]$direct.EntryID -ieq $archiveId -and
-                    (Test-OPAArchiveItemFingerprint -Item $direct -Expected $m -ReportDirectFailure:$RequireSemanticWitness)) {
-                    # Ensure the item actually belongs to the recorded folder.
-                    $parent = $null
-                    try {
-                        $parent = $direct.Parent
-                        $verified = ($null -ne $parent -and [string]$parent.FolderPath -ieq [string]$target.FolderPath)
+                if ($null -ne $direct -and [string]$direct.EntryID -ieq $archiveId) {
+                    if($AllowDirectItemHold -and $RequireSemanticWitness){
+                        $parent=$null
+                        try{
+                            $parent=$direct.Parent
+                            $exactRecordedRoute=($null -ne $parent -and [string]$parent.FolderPath -ieq [string]$target.FolderPath -and [string]$parent.StoreID -ieq [string]$store.StoreID)
+                        }finally{Release-OPAComObject -Object $parent}
+                        if($exactRecordedRoute){
+                            $verified=Test-OPAArchiveItemFingerprint -Item $direct -Expected $m -ReportDirectFailure -DiagnoseSenderMismatch
+                        }
                     }
-                    finally { Release-OPAComObject -Object $parent }
+                    if(-not $exactRecordedRoute -and (Test-OPAArchiveItemFingerprint -Item $direct -Expected $m -ReportDirectFailure:$RequireSemanticWitness)){
+                        $parent=$null
+                        try{
+                            $parent=$direct.Parent
+                            $verified=($null -ne $parent -and [string]$parent.FolderPath -ieq [string]$target.FolderPath)
+                        }finally{Release-OPAComObject -Object $parent}
+                    }
                 }
             }
             catch { $verified = $false }
             finally { Release-OPAComObject -Object $direct }
-            if (-not $verified -and -not [string]::IsNullOrWhiteSpace([string]$m.InternetMessageId)) {
+            # Exact recorded ID + folder + store was found, but content failed.
+            # Do not search thousands of unrelated items for a different match.
+            if (-not $verified -and -not $exactRecordedRoute -and -not [string]::IsNullOrWhiteSpace([string]$m.InternetMessageId)) {
                 # EntryIDs can become stale across Outlook sessions. A unique
                 # fingerprint in the recorded destination folder is required.
                 $matches = 0

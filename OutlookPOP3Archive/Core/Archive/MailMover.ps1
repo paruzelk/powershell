@@ -756,7 +756,12 @@ function Move-OPAItemsWithLimit {
         # merges either file (or both). Refuse only when neither exists.
         if (-not (Test-Path -LiteralPath $legacyIndexPath) -and
             -not (Test-Path -LiteralPath $journalIndexPath)) {
-            throw "Existing archive PSTs were found for source '$($Transaction.State.SourcePst)', but neither DuplicateIndex.json nor DuplicateIndex.jsonl exists. Refusing to start a new Archive transaction because previously archived messages cannot be excluded safely."
+            if($ARCH4Batch -and $ARCH6DeferredPolicy -and $ConfirmDevLongArchive -and -not $Resume){
+                $proof=Assert-OPAARCH8c1MissingIndexProof -Transaction $Transaction -SourceStoreId ([string]$sourceFolders[0].StoreID) -ExistingArchiveParts $existingArchivePaths -DeferredEntryIds @($DeferredEntryIds)
+                Write-Host ('ARCH8c1 MISSING_INDEX_PROOF '+(ConvertTo-Json -InputObject $proof -Compress))
+            }else{
+                throw "Existing archive PSTs were found for source '$($Transaction.State.SourcePst)', but neither DuplicateIndex.json nor DuplicateIndex.jsonl exists. Refusing to start a new Archive transaction because previously archived messages cannot be excluded safely."
+            }
         }
         $sharedIndex = Import-OPADuplicateIndex -ArchivePst ([string]$existingArchivePaths[0].Path)
         # Heal from the durable step journal before selecting candidates: any

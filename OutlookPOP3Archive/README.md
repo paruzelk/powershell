@@ -1005,3 +1005,10 @@ BW4k7a real `Attachment1K` source size changed **8122 -> 8634 (+512)**, while bo
 ## BW4k7v2a read-only pristine test-PST precreation gate (DEV)
 
 BW4k7v2a adds an Outlook-visible, bounded read-only inventory of every folder in the exact account-free dedicated test PST before the one permitted pilot is created. Any existing item or incomplete scan blocks the pilot; the original failed old PST/working-profile Draft remains quarantined. No production Archive/Resume/Auto or MailItem.Move permission. See [BW4k7v2a guide](docs/2.6.5-bw4k7v2a-pristine-inventory.md). CI target: 3370 tests / 114 containers (Windows PowerShell 5.1).
+
+
+## ARCH8c1 — восстановление серверной архивации
+
+ARCH8c1 DEV: real RDS all-Held first batch (10/10 Move receipts, 0 Verified, SenderMismatch); next batch blocked by missing shared index. Proven all-Held history allows fresh selection with in-memory empty index only; no fabricated or empty on-disk index and no promotion of Held. All matching archive parts must have completed durable held receipt evidence; zero verified history and no orphan journals, exact deferred exclusion and source/store scope. SenderMismatch remains strict; direct recorded EntryID+folder+store avoids unrelated fallback scans, logs safe representation and witness-match codes. User archive filename matching unchanged. 5 added regression tests; expected 4984/168. CI and real server recovery pending, ProductionReady=False.
+
+[Инструкция по обновлению и ручному запуску](docs/ARCH8c1-SERVER-RECOVERY.md).

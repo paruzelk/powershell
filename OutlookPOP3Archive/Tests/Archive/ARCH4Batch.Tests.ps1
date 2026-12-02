@@ -1493,3 +1493,72 @@ Describe 'ARCH8a3 isolated post-Move exception disposition' {
         Get-OPAARCH6DeferredReason -Message 'unknown journal write failure' | Should -BeNullOrEmpty
     }
 }
+
+
+Describe 'ARCH8c1 completed all-Held history and missing-index fence' {
+    BeforeEach {
+        $global:OPADurabilityMode='Safe'
+        Mock Test-OPA265ARCH2bWitnessSchema {$true}
+        $script:c1=New-ARCH4Fixture -Count 10
+        Save-ARCH4Fixture -Fixture $script:c1 -Interrupted
+        Save-OPAArchiveTransaction -Transaction $script:c1.Transaction -Status Running -Step 'ARCH4 Awaiting Restart' -WriteCheckpoint
+        [IO.File]::WriteAllBytes($script:c1.Archive,[byte[]]@(1,2,3))
+        $state=Get-OPAARCH4ReturnedFromDisk -Transaction $script:c1.Transaction -SourceStoreId STORE
+        $v=New-ARCH4Verification -Count 10
+        $v.Verified=$false;$v.EntryIdsVerified=$false
+        $v.MissingEntryIds=@(1..10 | ForEach-Object {'ARCHIVE_ITEM_NOT_VERIFIED:S'+$_})
+        $script:c1result=Complete-OPAARCH7cInterruptedBatch -Transaction $script:c1.Transaction -State $state -Verification $v -SourceStoreId STORE -ProfileName Outlook -ConfirmDevLongArchive
+        $script:c1dir=[IO.Path]::GetDirectoryName($script:c1.Transaction.Path)
+        $script:c1ids=@(Get-OPAARCH6DeferredIds -SourcePst $script:c1.Transaction.State.SourcePst -SourceStoreId STORE -ProfileName Outlook -Directory $script:c1dir)
+        $script:c1next=New-OPAArchiveTransaction -SourcePst $script:c1.Transaction.State.SourcePst -ArchivePst '' -Limit 500 -ArchiveGrouping Year -AccountEmail 'fake@invalid' -DurabilityMode Safe
+        Save-OPAArchiveTransaction -Transaction $script:c1next -Status Running -Step 'ARCH4 Batch Started' -WriteCheckpoint
+        $script:c1parts=@([pscustomobject]@{Path=$script:c1.Archive;Year=2020;Part=1})
+    }
+    AfterEach {
+        Close-OPADuplicateJournalStreams
+        Close-OPAStepJournalStreams
+    }
+    It 'permits fresh 500 batch after 10 held returns without manufacturing an index or verified receipt' {
+        $script:c1result.Verified | Should -Be 0
+        $script:c1result.VerificationHeld | Should -Be 10
+        $script:c1ids.Count | Should -Be 10
+        $proof=Assert-OPAARCH8c1MissingIndexProof -Transaction $script:c1next -SourceStoreId STORE -ExistingArchiveParts $script:c1parts -DeferredEntryIds $script:c1ids
+        $proof.Status | Should -BeExactly MissingIndexProvenAllHeld
+        $proof.Held | Should -Be 10
+        $proof.ArchiveParts | Should -Be 1
+        $proof.IndexCreated | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $script:c1dir 'DuplicateIndex.json') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $script:c1dir 'DuplicateIndex.jsonl') | Should -BeFalse
+    }
+    It 'rejects another archive part with no completed Held evidence' {
+        $extra=Join-Path ([IO.Path]::GetDirectoryName($script:c1.Archive)) 'fake.Archive-2021.pst'
+        [IO.File]::WriteAllBytes($extra,[byte[]]@(1))
+        $parts=$script:c1parts+@([pscustomobject]@{Path=$extra;Year=2021;Part=1})
+        {Assert-OPAARCH8c1MissingIndexProof -Transaction $script:c1next -SourceStoreId STORE -ExistingArchiveParts $parts -DeferredEntryIds $script:c1ids} | Should -Throw '*lack complete Held history*'
+    }
+    It 'refuses a missing exclusion or mismatched store identity' {
+        $ids=@($script:c1ids | Where-Object {$_ -ne 'S1'})
+        {Assert-OPAARCH8c1MissingIndexProof -Transaction $script:c1next -SourceStoreId STORE -ExistingArchiveParts $script:c1parts -DeferredEntryIds $ids} | Should -Throw '*not uniquely excluded*'
+        {Assert-OPAARCH8c1MissingIndexProof -Transaction $script:c1next -SourceStoreId FOREIGN -ExistingArchiveParts $script:c1parts -DeferredEntryIds $script:c1ids} | Should -Throw
+    }
+    It 'refuses orphan journals and never silently recreates a missing verified index' {
+        $orphan=Join-Path $script:c1dir '20000101-000000-abcdef00.steps.jsonl'
+        [IO.File]::WriteAllText($orphan,'synthetic orphan')
+        {Assert-OPAARCH8c1MissingIndexProof -Transaction $script:c1next -SourceStoreId STORE -ExistingArchiveParts $script:c1parts -DeferredEntryIds $script:c1ids} | Should -Throw '*orphan journal*'
+        Remove-Item -LiteralPath $orphan
+        $script:c1.Transaction.State.Verified=1
+        Save-OPAArchiveTransaction -Transaction $script:c1.Transaction -Status Completed -Step 'ARCH4 Batch Verified' -WriteCheckpoint
+        {Assert-OPAARCH8c1MissingIndexProof -Transaction $script:c1next -SourceStoreId STORE -ExistingArchiveParts $script:c1parts -DeferredEntryIds $script:c1ids} | Should -Throw '*verified history*'
+    }
+    It 'keeps sender mismatch unverified while reporting only safe diagnostic codes' {
+        $mail=[pscustomobject]@{Class=43;Subject='Fake';SenderEmailAddress=''}
+        $expected=[pscustomobject]@{Subject='Fake';Sender='synthetic@invalid';SourceEntryId='S1';ArchiveEntryId='A1';SourceSemanticWitness=[pscustomobject]@{SenderSha256=(Get-OPA265ARCH2bTextSha256 -Text 'synthetic@invalid')}}
+        $out=@(Test-OPAArchiveItemFingerprint -Item $mail -Expected $expected -ReportDirectFailure -DiagnoseSenderMismatch 6>&1)
+        $out[-1] | Should -BeFalse
+        $diag=($out | Where-Object {$_ -is [System.Management.Automation.InformationRecord]} | Out-String)
+        $diag | Should -Match 'DestinationSenderEmpty'
+        $diag | Should -Match 'PlanMatchesSourceWitness'
+        $diag | Should -Match 'DestinationDiffersFromSourceWitness'
+        $diag | Should -Not -Match 'synthetic@invalid'
+    }
+}

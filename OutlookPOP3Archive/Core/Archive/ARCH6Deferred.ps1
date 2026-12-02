@@ -175,3 +175,80 @@ function Get-OPAARCH6HistoricalThreatIds {
         [string]$r.EntryId
     }
 }
+
+
+# ARCH8c1: an absent shared index is legitimate only if every same-source
+# returned receipt is durably Held, no verified row was ever committed,
+# and each existing named archive part is covered by that evidence.
+# Never manufacture an empty index or promote Held to Verified.
+function Assert-OPAARCH8c1MissingIndexProof {
+    [CmdletBinding()]
+    param([Parameter(Mandatory=$true)][object]$Transaction,
+          [Parameter(Mandatory=$true)][string]$SourceStoreId,
+          [Parameter(Mandatory=$true)][object[]]$ExistingArchiveParts,
+          [Parameter(Mandatory=$true)][AllowEmptyCollection()][string[]]$DeferredEntryIds)
+    $source=[IO.Path]::GetFullPath([string]$Transaction.State.SourcePst)
+    $dir=[IO.Path]::GetDirectoryName([string]$Transaction.Path)
+    if([int]$Transaction.State.Planned -ne 0 -or [int]$Transaction.State.Executed -ne 0 -or [int]$Transaction.State.Verified -ne 0 -or
+       -not $dir -or $dir -ine (Join-Path ([IO.Path]::GetDirectoryName($source)) 'OutlookPOP3Archive-Transactions') -or
+       ([IO.File]::GetAttributes($dir) -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $ExistingArchiveParts.Count -eq 0){
+        throw 'ARCH8c1 missing index proof requires fresh same-directory transaction.'
+    }
+    $wanted=@{};$covered=@{};$heldIds=@{};$historical=@{}
+    foreach($part in $ExistingArchiveParts){
+        $path=[IO.Path]::GetFullPath([string]$part.Path)
+        if($wanted.ContainsKey($path) -or -not [IO.File]::Exists($path) -or
+           ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+           [IO.Path]::GetDirectoryName($path) -ine [IO.Path]::GetDirectoryName($source)){
+            throw 'ARCH8c1 invalid existing archive part.'
+        }
+        $wanted[$path]=$true
+    }
+    $current=Get-OPAARCH4ReturnedFromDisk -Transaction $Transaction -SourceStoreId $SourceStoreId
+    if($current.Planned -ne 0 -or $current.Claimed -ne 0 -or $current.Returned -ne 0 -or $current.OperationEventCount -ne 0){throw 'ARCH8c1 current transaction is not empty.'}
+    foreach($file in @(Get-ChildItem -LiteralPath $dir -Filter '*.json' -File -ErrorAction Stop | Where-Object {$_.BaseName -cmatch '^\d{8}-\d{6}-[a-f0-9]{8}$'})){
+        if(($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'ARCH8c1 redirected checkpoint.'}
+        $id=$file.BaseName
+        if($id -ceq [string]$Transaction.TransactionId){continue}
+        $old=Get-OPAArchiveTransaction -SourcePst $source -TransactionId $id
+        if([string]$old.State.TransactionId -cne $id -or $old.State.Status -cne 'Completed' -or [int]$old.State.Verified -ne 0){
+            throw 'ARCH8c1 absent shared index with incomplete or verified history; manual recovery required.'
+        }
+        if([IO.Path]::GetFullPath([string]$old.State.SourcePst) -ine $source){
+            # Shared index is per directory. A different source with recorded
+            # moves cannot be proven here using this source's store identity.
+            if([int]$old.State.Executed -ne 0 -or @($old.State.ArchivePsts | Where-Object {$_}).Count -gt 0){
+                throw 'ARCH8c1 absent shared index with another source move history.'
+            }
+        }
+        $state=Get-OPAARCH4ReturnedFromDisk -Transaction $old -SourceStoreId $SourceStoreId
+        $steps=@(Read-OPAARCH4StepRecords -Path (Get-OPAStepJournalPath -Transaction $old))
+        $review=Get-OPAARCH7cInterruptedReview -Transaction $old -State $state -Steps $steps -ConfirmDevLongArchive
+        if($state.Reconciled -ne 0 -or $review.VerificationHeld -ne $state.Returned -or [int]$old.State.Executed -ne $state.Returned){
+            throw 'ARCH8c1 absent index with unaccounted or reconciled receipts.'
+        }
+        if($state.Returned -gt 0){
+            if(-not $review.RecoveryMarkerPresent -or [IO.Path]::GetFullPath([string]$old.State.SourcePst) -ine $source){
+                throw 'ARCH8c1 missing completed Held proof.'
+            }
+            $historical[$id]=$true
+            foreach($h in @(Get-OPAARCH8a3StateHeldRows -State $state)){
+                $sid=[string]$h.SourceEntryId;$path=[IO.Path]::GetFullPath([string]$h.ArchivePst)
+                if($heldIds.ContainsKey($sid) -or [string]::IsNullOrWhiteSpace($sid) -or $DeferredEntryIds -inotcontains $sid){
+                    throw 'ARCH8c1 Held identity not uniquely excluded from selection.'
+                }
+                if(-not $wanted.ContainsKey($path)){throw 'ARCH8c1 recorded archive missing or outside existing part scope.'}
+                $heldIds[$sid]=$true;$covered[$path]=$true
+            }
+        }
+    }
+    if($heldIds.Count -eq 0 -or $covered.Count -ne $wanted.Count){throw 'ARCH8c1 existing archive parts lack complete Held history; preserve missing-index fence.'}
+    # Reject orphan operation/step/hold journals even if the checkpoint vanished.
+    foreach($file in @(Get-ChildItem -LiteralPath $dir -File -ErrorAction Stop)){
+        $id=''
+        if($file.Name -cmatch '^(\d{8}-\d{6}-[a-f0-9]{8})\.(?:steps|arch4\.operations)\.jsonl$'){$id=$Matches[1]}
+        elseif($file.Name -cmatch '^ARCH8a3-held-(\d{8}-\d{6}-[a-f0-9]{8})\.json$'){$id=$Matches[1]}
+        if($id -and -not [IO.File]::Exists((Join-Path $dir ($id+'.json')))){throw 'ARCH8c1 orphan journal; preserve missing-index fence.'}
+    }
+    [pscustomobject]@{Status='MissingIndexProvenAllHeld';Held=$heldIds.Count;ArchiveParts=$covered.Count;Transactions=$historical.Count;Verified=0;IndexCreated=$false}
+}
