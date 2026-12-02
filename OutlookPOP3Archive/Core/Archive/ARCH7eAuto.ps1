@@ -105,7 +105,7 @@ function Invoke-OPAARCH7eSourceSequence {
                     }
                     if($null -ne (& $PendingOwner $group.Name $members)){throw 'ARCH7e verified batch still has pending.'}
                     if([int]$last.Batches -ne 1){throw 'ARCH7e missing completed batch.'}
-                    if($null -ne $last.LastBatchResult -and (Test-OPAARCH6ExportFailureBurst -Result $last.LastBatchResult)){$status='StoppedOnExportFailureBurst';break}
+                    if(-not $ConfirmDevLongArchive -and $null -ne $last.LastBatchResult -and (Test-OPAARCH6ExportFailureBurst -Result $last.LastBatchResult)){$status='StoppedOnExportFailureBurst';break}
                     if(([int]$last.Verified+[int]$last.Deferred) -eq 0){
                         $status='StoppedNoProgress';break
                     }

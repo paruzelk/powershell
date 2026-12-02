@@ -1036,6 +1036,7 @@ function Move-OPAItemsWithLimit {
             }
             if($ARCH5Batch){
                 Assert-OPAARCH5Route -SourcePst ([string]$Transaction.State.SourcePst) -ArchiveDate $dt -SourceFolderPath $folderPath -TargetFolderPath ([string]$dest.Folder.FolderPath) -ArchivePst ([string]$dest.Path) -Grouping $ArchiveGrouping
+                $itemLocalRead=$true
                 $sourceSemanticWitness = Get-OPA265ARCH2bMailSemanticWitness -Mail $item -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -AllowComplexAttachments:$ConfirmComplexAttachments -AllowLocalExportDeferral:$ARCH6DeferredPolicy
             }else{
                 $sourceSemanticWitness = Get-OPA265ARCH2bMailSemanticWitness -Mail $item
@@ -1043,6 +1044,7 @@ function Move-OPAItemsWithLimit {
             if($ARCH4Batch -and -not (Test-OPA265ARCH2bWitnessSchema -Witness $sourceSemanticWitness)){
                 throw 'ARCH4 source semantic witness unavailable before claim.'
             }
+            $itemLocalRead=$false
             if($ARCH3dSyntheticBoundary){
                 $arch3dWitnessSha=Get-OPA265ARCH3dOriginalWitnessHash -Witness $sourceSemanticWitness
                 [void](Write-OPA265ARCH3dSyntheticBoundary -Operation $arch3dOperation -Stage SourceWitnessAnchored -ArchivePst $arch3dDestinationPath -TargetFolderPath $arch3dTargetFolder -WitnessSha256 $arch3dWitnessSha)
@@ -1075,20 +1077,21 @@ function Move-OPAItemsWithLimit {
                 # Never classify this message as skipped or select another
                 # candidate; only independent read-only reconciliation is safe.
                 $originalMoveError = [string]$_.Exception.Message
+                $originalMoveHResult = [int]$_.Exception.HResult
                 if($ARCH3dSyntheticBoundary -and $null -ne $arch3dOperation){
                     try{
                         [void](Write-OPA265ARCH3dSyntheticBoundary -Operation $arch3dOperation -Stage MoveIndeterminate -ArchivePst $arch3dDestinationPath -TargetFolderPath $arch3dTargetFolder -WitnessSha256 $arch3dWitnessSha)
                     }catch{Write-Warning ('ARCH3d original indeterminate claim remains immutable: '+[string]$_.Exception.Message)}
                 }
                 try {
-                    Save-OPAArchiveTransaction -Transaction $Transaction -Status 'Failed' -Step 'Move Indeterminate' -Message 'Outlook COM Move outcome unknown; independent reconciliation required; no automatic retry.' -EntryId ([string]$candidate.EntryId) -ReceivedTime $dt -ArchivePst $dest.Path -TargetFolderPath $dest.Folder.FolderPath -SourceFolderPath $folderPath -WriteCheckpoint
+                    Save-OPAArchiveTransaction -Transaction $Transaction -Status 'Failed' -Step 'Move Indeterminate' -Message ('Outlook COM Move outcome unknown; no automatic retry; HResult='+$originalMoveHResult) -EntryId ([string]$candidate.EntryId) -ReceivedTime $dt -ArchivePst $dest.Path -TargetFolderPath $dest.Folder.FolderPath -SourceFolderPath $folderPath -WriteCheckpoint
                     Sync-OPAStepJournalStreams
                 }
                 catch {
                     Write-Warning ('ARCH2a could not seal Move Indeterminate; preserve original Move Started claim and stop: '+[string]$_.Exception.Message)
                 }
                 throw ('ARCH2a MOVE OUTCOME UNKNOWN, transaction stopped, never retry original source EntryID='+
-                    [string]$candidate.EntryId+'; original COM error: '+$originalMoveError)
+                    [string]$candidate.EntryId+'; HResult='+$originalMoveHResult+'; original COM error: '+$originalMoveError)
             }
 
             $archiveId = [string]$moved.EntryID

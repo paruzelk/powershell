@@ -113,8 +113,9 @@ function Get-OPAARCH4ReturnedState {
     param([Parameter(Mandatory=$true)][object]$Transaction,
           [Parameter(Mandatory=$true)][AllowEmptyCollection()][object[]]$Steps,
           [Parameter(Mandatory=$true)][AllowEmptyCollection()][object[]]$Events,
-          [Parameter(Mandatory=$true)][string]$SourceStoreId)
+          [Parameter(Mandatory=$true)][string]$SourceStoreId,[switch]$AllowIndeterminateItem)
     $planned=@{};$claims=@{};$returns=@{};$done=@{};$ordered=New-Object 'System.Collections.Generic.List[object]'
+    $claimOrder=New-Object 'System.Collections.Generic.List[object]';$unknown=@{}
     $archiveIds=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach($p in @($Transaction.State.PlannedItems)){
         $id=[string]$p.EntryId
@@ -134,11 +135,17 @@ function Get-OPAARCH4ReturnedState {
                    -not (Test-OPA265ARCH2bWitnessSchema -Witness $s.SourceSemanticWitness)){
                     throw 'ARCH4 invalid or repeated pre-Move claim.'
                 }
-                $claims[$id]=$s
+                $claims[$id]=$s;[void]$claimOrder.Add($s)
             }
-            'Move Indeterminate' {throw 'ARCH4 indeterminate COM Move; manual reconciliation required; no retry.'}
+            'Move Indeterminate' {
+                if(-not $AllowIndeterminateItem){throw 'ARCH4 indeterminate COM Move; manual reconciliation required; no retry.'}
+                if(-not $claims.ContainsKey($id) -or $returns.ContainsKey($id) -or $unknown.ContainsKey($id) -or $claimOrder[$claimOrder.Count-1].EntryId -ine $id){throw 'ARCH8c3 invalid indeterminate claim.'}
+                $c=$claims[$id]
+                if($s.ArchivePst -ine $c.ArchivePst -or $s.SourceFolderPath -ine $c.SourceFolderPath -or $s.TargetFolderPath -ine $c.TargetFolderPath){throw 'ARCH8c3 indeterminate route mismatch.'}
+                $unknown[$id]=$s
+            }
             'ARCH4 Move Returned' {
-                if(-not $claims.ContainsKey($id) -or $returns.ContainsKey($id) -or
+                if(-not $claims.ContainsKey($id) -or $returns.ContainsKey($id) -or $unknown.ContainsKey($id) -or
                    -not $s.ArchiveEntryId -or -not $archiveIds.Add([string]$s.ArchiveEntryId)){
                     throw 'ARCH4 missing claim or duplicate provider return.'
                 }
@@ -163,8 +170,13 @@ function Get-OPAARCH4ReturnedState {
             'Move Reconciled' {throw 'ARCH4 unexpected legacy reconciliation; manual review.'}
         }
     }
-    if($claims.Count -ne $returns.Count){throw 'ARCH4 unresolved claim; no automatic retry or index mutation.'}
-    $count=$ordered.Count;$seq=0
+    # Only the terminal claimed item may be abandoned; every Intent must still
+    # match its original claim. No return, Reconciled or index row is invented.
+    $unreturned=@($claimOrder | Where-Object {-not $returns.ContainsKey([string]$_.EntryId)})
+    if($unreturned.Count -gt 0){
+        if(-not $AllowIndeterminateItem -or $unreturned.Count -ne 1 -or $claimOrder[$claimOrder.Count-1].EntryId -ine $unreturned[0].EntryId){throw 'ARCH4 unresolved claim; no automatic retry or index mutation.'}
+    }
+    $count=$claimOrder.Count;$seq=0
     $held=@(Get-OPAARCH8a3HoldRows -Transaction $Transaction -Rows @($ordered.ToArray()) -SourceStoreId $SourceStoreId)
     $heldIds=@($held | ForEach-Object {[string]$_.SourceEntryId})
     $commitRows=@($ordered.ToArray() | Where-Object {$heldIds -inotcontains [string]$_.SourceEntryId})
@@ -177,21 +189,21 @@ function Get-OPAARCH4ReturnedState {
             throw 'ARCH4 invalid operation journal sequence/identity.'
         }
         $id=[string]$e.SourceEntryId
-        if(-not $returns.ContainsKey($id)){throw 'ARCH4 operation journal lacks a verified provider receipt.'}
-        $r=$returns[$id]
+        if(-not $claims.ContainsKey($id)){throw 'ARCH4 operation journal lacks an original claim.'}
+        $r=$claims[$id]
         if([string]$e.ArchivePst -ine $r.ArchivePst -or [string]$e.TargetFolderPath -ine $r.TargetFolderPath -or
            [string]$e.SourceFolderPath -ine $r.SourceFolderPath){throw 'ARCH4 original operation route mismatch.'}
         if($seq -le $count){
-            if($e.Phase -cne 'Intent' -or $id -ine $ordered[$seq-1].SourceEntryId){throw 'ARCH4 invalid Intent prefix.'}
+            if($e.Phase -cne 'Intent' -or $id -ine $claimOrder[$seq-1].EntryId){throw 'ARCH4 invalid Intent prefix.'}
         }else{
             $i=$seq-$count-1
             if($i -ge $commitRows.Count -or $e.Phase -cne 'Reconciled' -or $id -ine $commitRows[$i].SourceEntryId -or
-               [string]$e.ArchiveEntryId -ine $r.ArchiveEntryId){throw 'ARCH4 invalid Reconciled prefix.'}
+               [string]$e.ArchiveEntryId -ine $commitRows[$i].ArchiveEntryId){throw 'ARCH4 invalid Reconciled prefix.'}
             $done[$id]=$true
         }
     }
     if($seq -lt $count){throw 'ARCH4 original OperationJournal Intent missing.'}
-    return [pscustomobject]@{Rows=@($ordered.ToArray());HeldRows=$held;Claimed=$count;Returned=$count;Reconciled=$done.Count;Planned=$planned.Count;AwaitingRestart=(@($Steps | Where-Object {$_.Step -ceq 'ARCH4 Awaiting Restart'}).Count -eq 1);OperationEventCount=$Events.Count}
+    return [pscustomobject]@{Rows=@($ordered.ToArray());HeldRows=$held;IndeterminateRows=$unreturned;Claimed=$count;Returned=$ordered.Count;Reconciled=$done.Count;Planned=$planned.Count;AwaitingRestart=(@($Steps | Where-Object {$_.Step -ceq 'ARCH4 Awaiting Restart'}).Count -eq 1);OperationEventCount=$Events.Count}
 }
 
 function Get-OPAARCH4OutlookProcess {
@@ -213,7 +225,7 @@ function Write-OPAARCH4Pending {
 }
 
 function Get-OPAARCH4ReturnedFromDisk {
-    param([Parameter(Mandatory=$true)][object]$Transaction,[Parameter(Mandatory=$true)][string]$SourceStoreId)
+    param([Parameter(Mandatory=$true)][object]$Transaction,[Parameter(Mandatory=$true)][string]$SourceStoreId,[switch]$AllowIndeterminateItem)
     # ReadAllBytes opens a new Windows handle; flush and close the original
     # append stream first, then re-open on the next append if necessary.
     Sync-OPAStepJournalStreams
@@ -225,7 +237,7 @@ function Get-OPAARCH4ReturnedFromDisk {
         if($journal.TrailingPartial){throw 'ARCH4 operation journal incomplete tail; no retry.'}
         $events=@($journal.Events)
     }
-    return (Get-OPAARCH4ReturnedState -Transaction $Transaction -Steps $steps -Events $events -SourceStoreId $SourceStoreId)
+    return (Get-OPAARCH4ReturnedState -Transaction $Transaction -Steps $steps -Events $events -SourceStoreId $SourceStoreId -AllowIndeterminateItem:$AllowIndeterminateItem)
 }
 
 function Complete-OPAARCH4VerifiedBatch {
@@ -268,9 +280,9 @@ function Complete-OPAARCH4VerifiedBatch {
         }
         for($i=[int]$State.Reconciled;$i -lt $rows.Count;$i++){
             $r=$rows[$i]
-            [void](Write-OPAOperationJournalEvent -Path (Get-OPAARCH4OperationPath -Transaction $Transaction) -TransactionId $Transaction.TransactionId -OperationId $r.SourceEntryId -Sequence ([long]($State.Returned+$i+1)) -Phase Reconciled -SourceEntryId $r.SourceEntryId -ArchiveEntryId $r.ArchiveEntryId -ArchivePst $r.ArchivePst -SourceStoreId $SourceStoreId -SourceFolderPath $r.SourceFolderPath -TargetFolderPath $r.TargetFolderPath -Message 'Independent original full semantic ArchiveVerifier passed')
+            [void](Write-OPAOperationJournalEvent -Path (Get-OPAARCH4OperationPath -Transaction $Transaction) -TransactionId $Transaction.TransactionId -OperationId $r.SourceEntryId -Sequence ([long]($State.Claimed+$i+1)) -Phase Reconciled -SourceEntryId $r.SourceEntryId -ArchiveEntryId $r.ArchiveEntryId -ArchivePst $r.ArchivePst -SourceStoreId $SourceStoreId -SourceFolderPath $r.SourceFolderPath -TargetFolderPath $r.TargetFolderPath -Message 'Independent original full semantic ArchiveVerifier passed')
         }
-        $check=Get-OPAARCH4ReturnedFromDisk -Transaction $Transaction -SourceStoreId $SourceStoreId
+        $check=Get-OPAARCH4ReturnedFromDisk -Transaction $Transaction -SourceStoreId $SourceStoreId -AllowIndeterminateItem:$AllowItemHold
         if($check.Reconciled -ne $rows.Count){throw 'ARCH4 Reconciled readback incomplete.'}
         foreach($r in $rows){
             if($null -eq (Test-OPADuplicateEntry -Index $idx -SourceEntryId $r.SourceEntryId)){
@@ -538,8 +550,8 @@ function Invoke-OPAARCH4Batch {
             Write-Host ('Размер партии: '+$tx.State.Limit+'; группировка: '+$tx.State.ArchiveGrouping+'; возраст: '+$tx.State.OlderThanMonths+' мес.; режим записи: Safe')
         }
         if($ConfirmLiveOutlookVerification -and ([int]$tx.State.Limit -lt 1 -or [int]$tx.State.Limit -gt $devLiveCap)){throw 'ARCH8a pending limit exceeds explicit live worker scope; preserve pending.'}
-        $state=Get-OPAARCH4ReturnedFromDisk -Transaction $tx -SourceStoreId $storeId
-        if(@(Get-OPAARCH8a3StateHeldRows -State $state).Count -gt 0 -and (-not $RecoverLiveInterrupted -or -not $ConfirmDevLongArchive)){throw 'ARCH8a3 explicit long recovery required.'}
+        $state=Get-OPAARCH4ReturnedFromDisk -Transaction $tx -SourceStoreId $storeId -AllowIndeterminateItem:($ConfirmDevLongArchive -and $RecoverLiveInterrupted)
+        if((@(Get-OPAARCH8a3StateHeldRows -State $state).Count -gt 0 -or @(Get-OPAARCH8c3UnknownRows -State $state).Count -gt 0) -and (-not $RecoverLiveInterrupted -or -not $ConfirmDevLongArchive)){throw 'ARCH8a3 explicit long recovery required.'}
         if($RecoverLiveInterrupted){
             if($p.PSObject.Properties.Name -notcontains 'DeferredPolicy' -or $p.DeferredPolicy -ne $true){throw 'ARCH7c requires original deferred-policy batch.'}
             $steps=@(Read-OPAARCH4StepRecords -Path (Get-OPAStepJournalPath -Transaction $tx))

@@ -12,6 +12,7 @@
     "AutoWorkerEnabled": false
   },
   "Highlights": [
+    "ARCH8c3 DEV: terminal Move exception deferred; continue long Auto; 4995 expected tests.",
     "ARCH8c2 DEV: reuse existing named archives without historical journals; preserve all-Held recovery; 4989 tests expected.",
     "ARCH8c1 DEV: verified all-Held missing-index continuation, strict sender diagnostics, no fabricated index, 4984/168 expected.",
     "ARCH8b1 DEV: combined domain installer and maintenance modes; group-scoped logon policy, protected runtime, 4979/168 expected, production closed.",
@@ -135,7 +136,7 @@
     "BW4k7v2aRealOutlookProviderBehaviorVerified": false,
     "BW4k7v2aProductionWorkerEnabled": false,
     "ExpectedTestContainers": 168,
-    "ExpectedPesterTests": 4989,
+    "ExpectedPesterTests": 4995,
     "ControlledJournalResolutionOptIn": true,
     "BoundedWorkerCanaryDevOptIn": true,
     "BoundedWorkerCanaryReadOnly": true,

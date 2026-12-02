@@ -16,13 +16,13 @@ function Get-OPAARCH6DeferredReason {
 function Get-OPAARCH6DeferredProof {
     param([object]$Transaction,[string]$SourceStoreId)
     if($Transaction.State.Status -cne 'Completed'){throw 'ARCH6f3a deferred proof requires completed checkpoint.'}
-    $state=Get-OPAARCH4ReturnedFromDisk -Transaction $Transaction -SourceStoreId $SourceStoreId
+    $state=Get-OPAARCH4ReturnedFromDisk -Transaction $Transaction -SourceStoreId $SourceStoreId -AllowIndeterminateItem
     $steps=@(Read-OPAARCH4StepRecords -Path (Get-OPAStepJournalPath -Transaction $Transaction))
     if(@($steps | Where-Object {$_.Step -ceq 'ARCH7c Recovery Verified'}).Count -gt 0){
         # Completed proof readback is not permission to Move or Resume. Use the
         # persisted batch limit for validation, retaining the hard 500 ceiling
         # and every original prefix, reconciliation and marker invariant.
-        $review=Get-OPAARCH7cInterruptedReview -Transaction $Transaction -State $state -Steps $steps -ConfirmDevLongArchive:([int]$Transaction.State.Limit -gt 10 -or @(Get-OPAARCH8a3StateHeldRows -State $state).Count -gt 0)
+        $review=Get-OPAARCH7cInterruptedReview -Transaction $Transaction -State $state -Steps $steps -ConfirmDevLongArchive:([int]$Transaction.State.Limit -gt 10 -or @(Get-OPAARCH8a3StateHeldRows -State $state).Count -gt 0 -or @(Get-OPAARCH8c3UnknownRows -State $state).Count -gt 0)
         if(-not $review.RecoveryMarkerPresent -or $state.Reconciled -ne ($state.Returned-$review.VerificationHeld) -or [int]$Transaction.State.Verified -ne ($state.Returned-$review.VerificationHeld) -or [int]$Transaction.State.Executed -ne $state.Returned -or [int]$Transaction.State.Skipped -ne $review.Deferred){throw 'ARCH7c incomplete deferred recovery proof.'}
         return $review.DeferredRows
     }
@@ -54,6 +54,13 @@ function Get-OPAARCH6DeferredRows {
             if($old.Count -ne 1 -or $old[0].Reason -cne $reason -or $old[0].Message -cne $detail -or $old[0].SourceFolderPath -ine $p.SourceFolderPath){throw 'ARCH6f3a historical skip evidence mismatch.'}
         }else{throw 'ARCH6f3a unknown or unsafe skipped item.'}
         $seen[$id]=[pscustomobject][ordered]@{EntryId=$id;SourceFolderPath=[string]$p.SourceFolderPath;Reason=$reason;Message=$detail;Subject=[string]$p.Subject;Sender=[string]$p.Sender;ArchiveDate=[string]$p.ArchiveDate;Size=$p.Size;Time=[string]$s.Time}
+    }
+    foreach($c in @(Get-OPAARCH8c3UnknownRows -State $State)){
+        $id=[string]$c.EntryId
+        if(-not $plan.ContainsKey($id) -or $moved.ContainsKey($id) -or $seen.ContainsKey($id)){throw 'ARCH8c3 conflicting indeterminate identity.'}
+        $p=$plan[$id]
+        if($c.SourceFolderPath -ine $p.SourceFolderPath){throw 'ARCH8c3 deferred claim route mismatch.'}
+        $seen[$id]=[pscustomobject][ordered]@{EntryId=$id;SourceFolderPath=[string]$p.SourceFolderPath;Reason='MoveOutcomeUnknown';Message='ARCH8c3 durable Intent without provider return; outcome unknown; never retry in this journal epoch.';Subject=[string]$p.Subject;Sender=[string]$p.Sender;ArchiveDate=[string]$p.ArchiveDate;Size=$p.Size;Time=[string]$c.Time}
     }
     foreach($id in @($seen.Keys | Sort-Object)){ $seen[$id] }
 }
@@ -97,7 +104,7 @@ function Get-OPAARCH6DeferredIds {
         if($data.StoreId -ine $SourceStoreId){throw 'ARCH8a3 hold store mismatch.'}
         $tx=Get-OPAArchiveTransaction -SourcePst $SourcePst -TransactionId $data.TransactionId
         if($tx.State.Status -cne 'Completed'){throw 'ARCH8a3 unfinished hold; Resume required.'}
-        $state=Get-OPAARCH4ReturnedFromDisk -Transaction $tx -SourceStoreId $SourceStoreId
+        $state=Get-OPAARCH4ReturnedFromDisk -Transaction $tx -SourceStoreId $SourceStoreId -AllowIndeterminateItem
         $steps=@(Read-OPAARCH4StepRecords -Path (Get-OPAStepJournalPath -Transaction $tx))
         $review=Get-OPAARCH7cInterruptedReview -Transaction $tx -State $state -Steps $steps -ConfirmDevLongArchive
         if(-not $review.RecoveryMarkerPresent -or $review.VerificationHeld -lt 1 -or $state.Reconciled -ne ($state.Returned-$review.VerificationHeld)){throw 'ARCH8a3 hold completion proof invalid.'}
@@ -223,11 +230,14 @@ function Assert-OPAARCH8c1MissingIndexProof {
                 throw 'ARCH8c1 absent shared index with another source move history.'
             }
         }
-        $state=Get-OPAARCH4ReturnedFromDisk -Transaction $old -SourceStoreId $SourceStoreId
+        $state=Get-OPAARCH4ReturnedFromDisk -Transaction $old -SourceStoreId $SourceStoreId -AllowIndeterminateItem
         $steps=@(Read-OPAARCH4StepRecords -Path (Get-OPAStepJournalPath -Transaction $old))
         $review=Get-OPAARCH7cInterruptedReview -Transaction $old -State $state -Steps $steps -ConfirmDevLongArchive
         if($state.Reconciled -ne 0 -or $review.VerificationHeld -ne $state.Returned -or [int]$old.State.Executed -ne $state.Returned){
             throw 'ARCH8c1 absent index with unaccounted or reconciled receipts.'
+        }
+        foreach($c in @(Get-OPAARCH8c3UnknownRows -State $state)){
+            if(-not $review.RecoveryMarkerPresent -or [IO.Path]::GetFullPath([string]$old.State.SourcePst) -ine $source -or $DeferredEntryIds -inotcontains [string]$c.EntryId){throw 'ARCH8c3 indeterminate identity not excluded.'}
         }
         if($state.Returned -gt 0){
             if(-not $review.RecoveryMarkerPresent -or [IO.Path]::GetFullPath([string]$old.State.SourcePst) -ine $source){

@@ -72,6 +72,11 @@ function Save-OPAARCH8a3Hold {
 }
 
 
+function Get-OPAARCH8c3UnknownRows {
+    param([object]$State)
+    if($State.PSObject.Properties.Name -contains 'IndeterminateRows'){$State.IndeterminateRows}
+}
+
 function Get-OPAARCH7cInterruptedReview {
     [CmdletBinding()]
     param([Parameter(Mandatory=$true)][object]$Transaction,
@@ -80,13 +85,14 @@ function Get-OPAARCH7cInterruptedReview {
     $devLiveCap=if($ConfirmDevLongArchive){500}else{10}
     $cp=$Transaction.State;$plan=@($cp.PlannedItems);$rows=@($State.Rows)
     $held=@(Get-OPAARCH8a3StateHeldRows -State $State)
-    if($held.Count -gt 0 -and -not $ConfirmDevLongArchive){throw 'ARCH8a3 explicit long recovery required.'}
+    $unknown=@(Get-OPAARCH8c3UnknownRows -State $State)
+    if(($held.Count -gt 0 -or $unknown.Count -gt 0) -and -not $ConfirmDevLongArchive){throw 'ARCH8a3 explicit long recovery required.'}
     $verifiedCount=$State.Returned-$held.Count
     if($State.Planned -lt 0 -or $State.Planned -gt $devLiveCap -or [int]$cp.Limit -lt 1 -or [int]$cp.Limit -gt $devLiveCap -or
-       $plan.Count -ne $State.Planned -or $rows.Count -ne $State.Returned -or $State.Claimed -ne $State.Returned -or
+       $plan.Count -ne $State.Planned -or $rows.Count -ne $State.Returned -or $State.Claimed -ne ($State.Returned+$unknown.Count) -or $unknown.Count -gt 1 -or
        $State.Reconciled -lt 0 -or $State.Reconciled -gt $verifiedCount -or
-       $State.OperationEventCount -ne ($State.Returned+$State.Reconciled) -or
-       $cp.Status -cnotin @('Running','Planned','Completed') -or [int]$cp.Executed -lt 0 -or [int]$cp.Executed -gt $State.Returned){
+       $State.OperationEventCount -ne ($State.Claimed+$State.Reconciled) -or
+       ($cp.Status -cnotin @('Running','Planned','Completed') -and -not ($unknown.Count -eq 1 -and $cp.Status -ceq 'Failed')) -or [int]$cp.Executed -lt 0 -or [int]$cp.Executed -gt $State.Returned){
         throw 'ARCH7c invalid bounded checkpoint or receipt counts.'
     }
     if($cp.Status -ceq 'Completed'){
@@ -96,12 +102,21 @@ function Get-OPAARCH7cInterruptedReview {
     $i=1;$selected=$false
     if($i -lt $Steps.Count -and $Steps[$i].Step -ceq 'Candidates'){$selected=$true;$i++}
     if(-not $selected -and ($State.Planned -ne 0 -or $State.Returned -ne 0)){throw 'ARCH7c missing durable selection.'}
-    $processed=0;$moved=0;$skipped=0
+    $processed=0;$moved=0;$skipped=0;$unknownSeen=0
     while($i -lt $Steps.Count -and $Steps[$i].Step -cin @('Move Started','Skipped')){
         if(-not $selected -or $processed -ge $plan.Count -or [string]$Steps[$i].EntryId -ine [string]$plan[$processed].EntryId){throw 'ARCH7c processed rows must be exact planned prefix.'}
         $id=[string]$plan[$processed].EntryId
         if($Steps[$i].Step -ceq 'Skipped'){
             $skipped++;$i++
+        }elseif($unknown.Count -eq 1 -and $id -ieq [string]$unknown[0].EntryId){
+            # Terminal Intent is evidence of an attempt, not evidence of a Move.
+            # The source identity is deferred permanently for this journal epoch.
+            $unknownSeen++;$skipped++;$i++
+            if($i -lt $Steps.Count -and $Steps[$i].Step -ceq 'Move Indeterminate'){
+                if($Steps[$i].EntryId -ine $id){throw 'ARCH8c3 indeterminate step identity mismatch.'}
+                $i++
+            }
+            $processed++;break
         }else{
             if($i+1 -ge $Steps.Count -or $Steps[$i+1].Step -cne 'ARCH4 Move Returned' -or
                [string]$Steps[$i+1].EntryId -ine $id -or $moved -ge $rows.Count -or [string]$rows[$moved].SourceEntryId -ine $id){throw 'ARCH7c unresolved or unordered claim; no replay.'}
@@ -109,10 +124,10 @@ function Get-OPAARCH7cInterruptedReview {
         }
         $processed++
     }
-    if($moved -ne $State.Returned){throw 'ARCH7c incomplete receipt coverage.'}
+    if($moved -ne $State.Returned -or $unknownSeen -ne $unknown.Count){throw 'ARCH7c incomplete receipt coverage.'}
     $awaiting=$false
     if($i -lt $Steps.Count -and $Steps[$i].Step -ceq 'ARCH4 Awaiting Restart'){
-        if(-not $selected -or $processed -ne $plan.Count){throw 'ARCH7c invalid finished selection.'}
+        if(-not $selected -or $processed -ne $plan.Count -or $unknown.Count -gt 0){throw 'ARCH7c invalid finished selection.'}
         $awaiting=$true;$i++
     }
     if($awaiting -ne [bool]$State.AwaitingRestart){throw 'ARCH7c inconsistent finished selection.'}
@@ -140,7 +155,7 @@ function Get-OPAARCH7cInterruptedReview {
     if($ids.Count -ne [int]$cp.Skipped -or @($ids | Sort-Object -Unique).Count -ne $ids.Count){throw 'ARCH7c invalid checkpoint skip count.'}
     foreach($id in $ids){if(@($deferred | Where-Object {$_.EntryId -ieq $id}).Count -ne 1){throw 'ARCH7c checkpoint skip is not proven.'}}
     foreach($item in @($cp.SkippedItems | Where-Object {$_})){if(@($deferred | Where-Object {$_.EntryId -ieq $item.EntryId}).Count -ne 1){throw 'ARCH7c unproven checkpoint skip detail.'}}
-    [pscustomobject]@{Planned=$plan.Count;Returned=$moved;Deferred=$skipped;VerificationHeld=$held.Count;TotalDeferred=($skipped+$held.Count);Unprocessed=$unprocessed;DeferredRows=$deferred;RecoveryMarkerPresent=($marker -eq 1);Proof=$proof}
+    [pscustomobject]@{Planned=$plan.Count;Returned=$moved;Deferred=$skipped;VerificationHeld=$held.Count;Indeterminate=$unknown.Count;TotalDeferred=($skipped+$held.Count);Unprocessed=$unprocessed;DeferredRows=$deferred;RecoveryMarkerPresent=($marker -eq 1);Proof=$proof}
 }
 function Complete-OPAARCH7cInterruptedBatch {
     [CmdletBinding()]
@@ -154,7 +169,7 @@ function Complete-OPAARCH7cInterruptedBatch {
     $result=Complete-OPAARCH4VerifiedBatch -Transaction $Transaction -State $State -Verification $Verification -SourceStoreId $SourceStoreId -AllowItemHold:$ConfirmDevLongArchive
     Sync-OPAStepJournalStreams
     Close-OPAStepJournalStreams
-    $completedState=Get-OPAARCH4ReturnedFromDisk -Transaction $Transaction -SourceStoreId $SourceStoreId
+    $completedState=Get-OPAARCH4ReturnedFromDisk -Transaction $Transaction -SourceStoreId $SourceStoreId -AllowIndeterminateItem:$ConfirmDevLongArchive
     $completedSteps=@(Read-OPAARCH4StepRecords -Path (Get-OPAStepJournalPath -Transaction $Transaction))
     $review=Get-OPAARCH7cInterruptedReview -Transaction $Transaction -State $completedState -Steps $completedSteps -ConfirmDevLongArchive:$ConfirmDevLongArchive
     if(-not $review.RecoveryMarkerPresent){
@@ -162,13 +177,13 @@ function Complete-OPAARCH7cInterruptedBatch {
     }
     Sync-OPAStepJournalStreams
     Close-OPAStepJournalStreams
-    $final=Get-OPAARCH4ReturnedFromDisk -Transaction $Transaction -SourceStoreId $SourceStoreId
+    $final=Get-OPAARCH4ReturnedFromDisk -Transaction $Transaction -SourceStoreId $SourceStoreId -AllowIndeterminateItem:$ConfirmDevLongArchive
     $steps=@(Read-OPAARCH4StepRecords -Path (Get-OPAStepJournalPath -Transaction $Transaction))
     $readback=Get-OPAARCH7cInterruptedReview -Transaction $Transaction -State $final -Steps $steps -ConfirmDevLongArchive:$ConfirmDevLongArchive
     if(-not $readback.RecoveryMarkerPresent -or $readback.Proof -cne $review.Proof -or $final.Reconciled -ne ($final.Returned-$readback.VerificationHeld)){throw 'ARCH7c recovery readback incomplete.'}
     $n=Save-OPAARCH6DeferredEvidence -Transaction $Transaction -SourceStoreId $SourceStoreId -ProfileName $ProfileName
     if($n -ne $review.Deferred){throw 'ARCH7c deferred ledger readback incomplete.'}
     $result.Status='LiveInterruptedBatchRecovered'
-    $result | Add-Member -NotePropertyMembers @{Unprocessed=$review.Unprocessed;Deferred=$review.TotalDeferred;DeferredRecorded=($n+$review.VerificationHeld);RecoveryProof=$review.Proof;MoveInvocations=0}
+    $result | Add-Member -NotePropertyMembers @{Unprocessed=$review.Unprocessed;Deferred=$review.TotalDeferred;DeferredRecorded=($n+$review.VerificationHeld);Indeterminate=$review.Indeterminate;RecoveryProof=$review.Proof;MoveInvocations=0}
     return $result
 }

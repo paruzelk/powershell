@@ -1349,6 +1349,22 @@ Describe 'ARCH7e guarded all-POP3 age-only dispatcher' {
         $r.Sources[0].Status | Should -BeExactly StoppedOnExportFailureBurst
         $r.Sources[0].Attempts | Should -Be 1
     }
+    It 'continues long Auto after a durable export failure burst and reaches exhaustion' {
+        $f=New-ARCH7eFixture
+        $script:c3calls=0
+        $r=Invoke-OPAARCH7eSourceSequence -Sources @($f.Rows[0]) -MaxBatchesPerSource 0 -ConfirmDevLongArchive -PendingOwner {param($directory,$members)} -RunSource {
+            param($row)
+            $script:c3calls++
+            if($script:c3calls -eq 1){
+                $x=New-ARCH7eResult -Status BatchLimitReached -Deferred 10 -Batches 1
+                $x.LastBatchResult=[pscustomobject]@{Planned=10;SkipReasons=@([pscustomobject]@{Reason='AttachmentExportFailed';Count=10})}
+                $x
+            }else{New-ARCH7eResult -Status NoEligibleMessages}
+        }
+        $r.Status | Should -BeExactly AllSourcesExhausted
+        $r.Deferred | Should -Be 10
+        $script:c3calls | Should -Be 2
+    }
     It 'accepts only explicit DEV Auto age-only defaults and rejects legacy policy or writer keys before COM' {
         $main=Join-Path $script:root 'OutlookPOP3Archive.ps1'
         $r=& $main -Mode Auto -ConfirmDevAutoArchive -WhatIf
@@ -1624,5 +1640,82 @@ Describe 'ARCH8c2 new accounting epoch for existing archive PSTs' {
     It 'does not accept orphan deferred history as a clean reset' {
         [IO.File]::WriteAllText((Join-Path $script:c2txdir 'ARCH6-deferred-20000101-000000-abcdef00.jsonl'),'orphan')
         {Assert-OPAARCH8c1MissingIndexProof -Transaction $script:c2next -SourceStoreId STORE -ExistingArchiveParts $script:c2parts -DeferredEntryIds @()} | Should -Throw '*orphan journal*'
+    }
+}
+
+
+Describe 'ARCH8c3 autonomous terminal Move exception disposition' {
+    BeforeEach {
+        $global:OPADurabilityMode='Safe'
+        Mock Test-OPA265ARCH2bWitnessSchema {$true}
+        $script:c3=New-ARCH4Fixture -Count 500 -Returned 104
+        $script:c3.Steps=@($script:c3.Steps | Select-Object -SkipLast 1)
+        $script:c3claim=$script:c3.Steps[-1]
+        $script:c3tx=$script:c3.Transaction
+        $script:c3dir=[IO.Path]::GetDirectoryName($script:c3tx.Path)
+    }
+    AfterEach {
+        Close-OPADuplicateJournalStreams
+        Close-OPAStepJournalStreams
+    }
+    It 'recovers real 103-return plus one indeterminate claim shape, indexes only verified returns and excludes the unknown item' {
+        Save-ARCH4Fixture -Fixture $script:c3 -Interrupted
+        $c=$script:c3claim
+        Save-OPAArchiveTransaction -Transaction $script:c3tx -Status Failed -Step 'Move Indeterminate' -EntryId $c.EntryId -SourceFolderPath $c.SourceFolderPath -TargetFolderPath $c.TargetFolderPath -ArchivePst $c.ArchivePst -Message 'Outlook COM Move outcome unknown; independent reconciliation required; no automatic retry.' -WriteCheckpoint
+        $state=Get-OPAARCH4ReturnedFromDisk -Transaction $script:c3tx -SourceStoreId STORE -AllowIndeterminateItem
+        $state.Claimed | Should -Be 104
+        $state.Returned | Should -Be 103
+        $state.IndeterminateRows.Count | Should -Be 1
+        $v=New-ARCH4Verification -Count 103
+        $r=Complete-OPAARCH7cInterruptedBatch -Transaction $script:c3tx -State $state -Verification $v -SourceStoreId STORE -ProfileName Outlook -ConfirmDevLongArchive
+        $r.Verified | Should -Be 103
+        $r.Indeterminate | Should -Be 1
+        $r.Deferred | Should -Be 1
+        $r.Unprocessed | Should -Be 396
+        $r.MoveInvocations | Should -Be 0
+        $r.DeferredRecorded | Should -Be 1
+        $ids=@(Get-OPAARCH6DeferredIds -SourcePst $script:c3tx.State.SourcePst -SourceStoreId STORE -ProfileName Outlook -Directory $script:c3dir)
+        $ids.Count | Should -Be 1
+        $ids | Should -Contain S104
+        $idx=Import-OPADuplicateIndex -ArchivePst $script:c3.Archive
+        (Test-OPADuplicateEntry -Index $idx -SourceEntryId S103).ArchiveEntryId | Should -BeExactly A103
+        (Test-OPADuplicateEntry -Index $idx -SourceEntryId S104) | Should -BeNullOrEmpty
+    }
+    It 'retains a terminal claim without return as unknown after worker interruption' {
+        $state=Get-OPAARCH4ReturnedState -Transaction $script:c3tx -Steps $script:c3.Steps -Events $script:c3.Events -SourceStoreId STORE -AllowIndeterminateItem
+        $state.IndeterminateRows[0].EntryId | Should -BeExactly S104
+        $state.Returned | Should -Be 103
+        {Get-OPAARCH4ReturnedState -Transaction $script:c3tx -Steps $script:c3.Steps -Events $script:c3.Events -SourceStoreId STORE} | Should -Throw '*unresolved claim*'
+    }
+    It 'does not accept a claim missing its durable intent' {
+        {Get-OPAARCH4ReturnedState -Transaction $script:c3tx -Steps $script:c3.Steps -Events @($script:c3.Events | Select-Object -SkipLast 1) -SourceStoreId STORE -AllowIndeterminateItem} | Should -Throw '*Intent missing*'
+    }
+    It 'does not accept unknown claim route substitution' {
+        $c=$script:c3claim
+        $steps=$script:c3.Steps+@([pscustomobject]@{Step='Move Indeterminate';EntryId=$c.EntryId;ArchivePst=$c.ArchivePst;SourceFolderPath=$c.SourceFolderPath;TargetFolderPath='wrong'})
+        {Get-OPAARCH4ReturnedState -Transaction $script:c3tx -Steps $steps -Events $script:c3.Events -SourceStoreId STORE -AllowIndeterminateItem} | Should -Throw '*route mismatch*'
+    }
+    It 'recovers prior returned items as Held plus one unknown, without inventing an index, and permits next archive' {
+        $f=New-ARCH4Fixture -Count 4 -Returned 2
+        $f.Steps=@($f.Steps | Select-Object -SkipLast 1)
+        Save-ARCH4Fixture -Fixture $f -Interrupted
+        [IO.File]::WriteAllBytes($f.Archive,[byte[]]@(1,2,3))
+        $tx=$f.Transaction
+        $s=Get-OPAARCH4ReturnedFromDisk -Transaction $tx -SourceStoreId STORE -AllowIndeterminateItem
+        $v=New-ARCH4Verification -Count 1
+        $v.Verified=$false;$v.EntryIdsVerified=$false;$v.MissingEntryIds=@('ARCHIVE_ITEM_NOT_VERIFIED:S1')
+        $r=Complete-OPAARCH7cInterruptedBatch -Transaction $tx -State $s -Verification $v -SourceStoreId STORE -ProfileName Outlook -ConfirmDevLongArchive
+        $r.Verified | Should -Be 0
+        $r.Deferred | Should -Be 2
+        $r.Unprocessed | Should -Be 2
+        $dir=[IO.Path]::GetDirectoryName($tx.Path)
+        $ids=@(Get-OPAARCH6DeferredIds -SourcePst $tx.State.SourcePst -SourceStoreId STORE -ProfileName Outlook -Directory $dir)
+        $ids | Should -Contain S1
+        $ids | Should -Contain S2
+        $next=New-OPAArchiveTransaction -SourcePst $tx.State.SourcePst -ArchivePst '' -Limit 500 -ArchiveGrouping YearQuarter -AccountEmail 'fake@invalid' -DurabilityMode Safe
+        Save-OPAArchiveTransaction -Transaction $next -Status Running -Step 'ARCH4 Batch Started' -WriteCheckpoint
+        $proof=Assert-OPAARCH8c1MissingIndexProof -Transaction $next -SourceStoreId STORE -ExistingArchiveParts @([pscustomobject]@{Path=$f.Archive}) -DeferredEntryIds $ids
+        $proof.Status | Should -BeExactly MissingIndexProvenAllHeld
+        Test-Path -LiteralPath (Join-Path $dir 'DuplicateIndex.jsonl') | Should -BeFalse
     }
 }
