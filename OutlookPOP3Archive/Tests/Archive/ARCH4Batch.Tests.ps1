@@ -1871,3 +1871,26 @@ Describe 'ARCH8c6 real folder names and historical Held review' {
         @((Get-OPAARCH8c6HeldReviewRows -Rows $rows -Verification $v) | Where-Object Status -ceq ReviewIncomplete).Count | Should -Be 2
     }
 }
+
+Describe 'ARCH8c6a all-empty read protection' {
+    BeforeAll {. (Join-Path $script:root 'Core/Archive/ARCH8c6HeldReview.ps1')}
+    It 'recognizes the observed all-empty source pattern without guessing based on size' {
+        $empty=Get-OPA265ARCH2bTextSha256 -Text ''
+        $w=[pscustomobject]@{Schema='2.6.5-ARCH5a.MailSemanticWitness.3';SenderSha256=$empty;RecipientCount=0;BodyUtf16Length=0;HtmlBodyUtf16Length=0;BodySha256=$empty;HtmlBodySha256=$empty}
+        Test-OPAARCH8c6SuspectWitness -Witness $w | Should -BeTrue
+        $w.RecipientCount=1
+        Test-OPAARCH8c6SuspectWitness -Witness $w | Should -BeFalse
+        $w.RecipientCount=0;$w.SenderSha256=Get-OPA265ARCH2bTextSha256 -Text 'synthetic@example.invalid'
+        Test-OPAARCH8c6SuspectWitness -Witness $w | Should -BeFalse
+        Get-OPAARCH6DeferredReason -Message 'ARCH8c6a SemanticReadUnavailable: sender, recipients, body and HTML all empty before Move.' | Should -BeExactly SemanticReadUnavailable
+    }
+    It 'never promotes historical all-empty content evidence even when comparison returns equal' {
+        $empty=Get-OPA265ARCH2bTextSha256 -Text ''
+        $w=[pscustomobject]@{Schema='2.6.5-ARCH5a.MailSemanticWitness.3';SenderSha256=$empty;RecipientCount=0;BodyUtf16Length=0;HtmlBodyUtf16Length=0;BodySha256=$empty;HtmlBodySha256=$empty}
+        $row=[pscustomobject]@{SourceEntryId='S1';ArchiveEntryId='A1';ArchivePst='A.pst';SourceSemanticWitness=$w}
+        $v=[pscustomobject]@{SemanticWitnessRequired=$true;AllRequiredOriginalSemanticWitnessesPresent=$true;ExpectedMoved=1;ExpectedEntryIdsChecked=1;Verified=$true;EntryIdsVerified=$true;MissingEntryIds=@();WarningEntryIds=@()}
+        $r=Get-OPAARCH8c6HeldReviewRows -Rows @($row) -Verification $v
+        $r.Status | Should -BeExactly StillHeld
+        $r.OriginalWitnessSuspect | Should -BeTrue
+    }
+}

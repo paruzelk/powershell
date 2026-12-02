@@ -1044,3 +1044,7 @@ ARCH8c5 DEV: unlimited group-scoped RDS Auto waits for Outlook absence/not-ready
 ARCH8c6 DEV: actual live Folder.Name ancestry for provider-escaped FolderPath; exact encoded path for verification; local pre-Move folder mismatch in the correct archive year/group deferred while PST/year fences remain. Historical Held read-only recheck uses original completed journal receipts and semantic witnesses; automatic optional review after unlimited RDS Auto exhaustion, or explicit Core/Diagnostics/Test-OPAHeldArchive.ps1. New sidecar report only; original Held, index and Move evidence remain unchanged. 129 focused / 5008 total in 168 containers expected; live acceptance pending. ProductionReady=False.
 
 [Спецсимволы и повторная проверка Held](docs/ARCH8c6-FOLDER-HELD.md).
+
+## ARCH8c6a — 2026-12-02
+
+Real 499 original pre-Move witnesses in one RDS batch contain empty SHA256 for sender/body/HTML, zero body/HTML lengths and zero recipients; attachment witnesses were present. This supports a systemic read anomaly, not a confirmed cause or proof of data loss. Long Auto defers the all-empty pattern before Move (rare genuinely empty items are also conservatively deferred). Historical review separates exact archive presence with fresh content from a fully matching trustworthy original witness; `ArchivePresentOriginalWitnessSuspect` remains Held, not Verified. No baseline replacement, no duplicate Move, no index rewriting. 131 focused / 5010 total / 168 containers expected. ProductionReady=False.

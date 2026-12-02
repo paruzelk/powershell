@@ -20,6 +20,10 @@ function Get-OPAARCH8c6HeldReviewRows {
     foreach($row in $Rows){
         $id=[string]$row.SourceEntryId
         $status=if($globalFailure){'ReviewIncomplete'}elseif($failures.ContainsKey($id)){'StillHeld'}else{'Reverified'}
-        [pscustomobject]@{SourceEntryId=$id;ArchiveEntryId=[string]$row.ArchiveEntryId;ArchivePst=[string]$row.ArchivePst;Status=$status;Reasons=@($failures[$id])}
+        $suspect=($row.PSObject.Properties.Name -contains 'SourceSemanticWitness' -and (Test-OPAARCH8c6SuspectWitness -Witness $row.SourceSemanticWitness))
+        # An all-empty historical baseline cannot independently prove intact
+        # content even if a fresh read happens to match the same empty values.
+        if($status -ceq 'Reverified' -and $suspect){$status='StillHeld'}
+        [pscustomobject]@{SourceEntryId=$id;ArchiveEntryId=[string]$row.ArchiveEntryId;ArchivePst=[string]$row.ArchivePst;Status=$status;Reasons=@($failures[$id]);OriginalWitnessSuspect=$suspect}
     }
 }

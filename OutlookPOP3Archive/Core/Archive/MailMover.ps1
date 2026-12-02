@@ -1049,6 +1049,9 @@ function Move-OPAItemsWithLimit {
             if($ARCH4Batch -and -not (Test-OPA265ARCH2bWitnessSchema -Witness $sourceSemanticWitness)){
                 throw 'ARCH4 source semantic witness unavailable before claim.'
             }
+            if($ARCH5Batch -and $ConfirmDevLongArchive -and (Test-OPAARCH8c6SuspectWitness -Witness $sourceSemanticWitness)){
+                throw 'ARCH8c6a SemanticReadUnavailable: sender, recipients, body and HTML all empty before Move.'
+            }
             $itemLocalRead=$false
             if($ARCH3dSyntheticBoundary){
                 $arch3dWitnessSha=Get-OPA265ARCH3dOriginalWitnessHash -Witness $sourceSemanticWitness

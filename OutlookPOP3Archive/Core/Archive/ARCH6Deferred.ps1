@@ -6,6 +6,7 @@ function Get-OPAARCH6DeferredReason {
     if($null -ne $av){return [string]$av.Reason}
     $local=ConvertFrom-OPAARCH6LocalExportMessage -Message $Message
     if($null -ne $local){return [string]$local.Reason}
+    if($Message -ceq 'ARCH8c6a SemanticReadUnavailable: sender, recipients, body and HTML all empty before Move.'){return 'SemanticReadUnavailable'}
     if($Message -cmatch '^ARCH8c6 FolderRouteUnavailable: (original folder ancestry unavailable\.|original folder ancestry differs\.|destination folder hierarchy differs before Move\.)$'){return 'FolderRouteUnavailable'}
     if($Message -cmatch '^ARCH8a3 item read failed: [A-Za-z0-9_.+]+; HResult=-?\d+$'){return 'UnknownItemPreMove'}
     if($Message -match '^ARCH5 Attachment(Type|Size)Unsupported:'){return ('Attachment'+$Matches[1]+'Unsupported')}

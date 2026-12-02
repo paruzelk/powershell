@@ -572,3 +572,15 @@ function Compare-OPA265ARCH2bMailSemanticWitness {
         ProductionReady=$false
     }
 }
+
+# ARCH8c6a: a provider can silently return default/empty protected fields.
+# Never promote a new all-empty read to an original content baseline in long Auto.
+function Test-OPAARCH8c6SuspectWitness {
+    param([object]$Witness)
+    if($null -eq $Witness -or $Witness.PSObject.Properties.Name -notcontains 'Schema' -or
+       [string]$Witness.Schema -cnotin @('2.6.5-ARCH5.MailSemanticWitness.2','2.6.5-ARCH5a.MailSemanticWitness.3')){return $false}
+    $empty=Get-OPA265ARCH2bTextSha256 -Text ''
+    return ([string]$Witness.SenderSha256 -ceq $empty -and [int]$Witness.RecipientCount -eq 0 -and
+        [int]$Witness.BodyUtf16Length -eq 0 -and [int]$Witness.HtmlBodyUtf16Length -eq 0 -and
+        [string]$Witness.BodySha256 -ceq $empty -and [string]$Witness.HtmlBodySha256 -ceq $empty)
+}
