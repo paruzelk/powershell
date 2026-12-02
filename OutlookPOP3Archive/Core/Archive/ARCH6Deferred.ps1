@@ -177,10 +177,9 @@ function Get-OPAARCH6HistoricalThreatIds {
 }
 
 
-# ARCH8c1: an absent shared index is legitimate only if every same-source
-# returned receipt is durably Held, no verified row was ever committed,
-# and each existing named archive part is covered by that evidence.
-# Never manufacture an empty index or promote Held to Verified.
+# ARCH8c2: matching PST filenames permit reuse without historical accounting.
+# Surviving transaction history must still prove completed dispositions.
+# Never fabricate historical index rows or promote Held to Verified.
 function Assert-OPAARCH8c1MissingIndexProof {
     [CmdletBinding()]
     param([Parameter(Mandatory=$true)][object]$Transaction,
@@ -195,11 +194,14 @@ function Assert-OPAARCH8c1MissingIndexProof {
         throw 'ARCH8c1 missing index proof requires fresh same-directory transaction.'
     }
     $wanted=@{};$covered=@{};$heldIds=@{};$historical=@{}
+    $base=[regex]::Escape([IO.Path]::GetFileNameWithoutExtension($source))
+    $partPattern='^'+$base+'\.Archive-\d{4}(?:-\d{2,})?\.pst$'
     foreach($part in $ExistingArchiveParts){
         $path=[IO.Path]::GetFullPath([string]$part.Path)
         if($wanted.ContainsKey($path) -or -not [IO.File]::Exists($path) -or
            ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
-           [IO.Path]::GetDirectoryName($path) -ine [IO.Path]::GetDirectoryName($source)){
+           [IO.Path]::GetDirectoryName($path) -ine [IO.Path]::GetDirectoryName($source) -or
+           [IO.Path]::GetFileName($path) -inotmatch $partPattern){
             throw 'ARCH8c1 invalid existing archive part.'
         }
         $wanted[$path]=$true
@@ -242,13 +244,15 @@ function Assert-OPAARCH8c1MissingIndexProof {
             }
         }
     }
-    if($heldIds.Count -eq 0 -or $covered.Count -ne $wanted.Count){throw 'ARCH8c1 existing archive parts lack complete Held history; preserve missing-index fence.'}
     # Reject orphan operation/step/hold journals even if the checkpoint vanished.
     foreach($file in @(Get-ChildItem -LiteralPath $dir -File -ErrorAction Stop)){
         $id=''
         if($file.Name -cmatch '^(\d{8}-\d{6}-[a-f0-9]{8})\.(?:steps|arch4\.operations)\.jsonl$'){$id=$Matches[1]}
         elseif($file.Name -cmatch '^ARCH8a3-held-(\d{8}-\d{6}-[a-f0-9]{8})\.json$'){$id=$Matches[1]}
+        elseif($file.Name -cmatch '^ARCH6-(?:deferred|threat)-(\d{8}-\d{6}-[a-f0-9]{8})\.jsonl$'){$id=$Matches[1]}
+        if($id -and ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'ARCH8c2 redirected historical journal.'}
         if($id -and -not [IO.File]::Exists((Join-Path $dir ($id+'.json')))){throw 'ARCH8c1 orphan journal; preserve missing-index fence.'}
     }
-    [pscustomobject]@{Status='MissingIndexProvenAllHeld';Held=$heldIds.Count;ArchiveParts=$covered.Count;Transactions=$historical.Count;Verified=0;IndexCreated=$false}
+    $status=if($heldIds.Count -gt 0){'MissingIndexProvenAllHeld'}else{'MissingIndexNewHistory'}
+    [pscustomobject]@{Status=$status;Held=$heldIds.Count;ArchiveParts=$wanted.Count;PartsCoveredByHeld=$covered.Count;ExistingPartsWithoutHeldHistory=($wanted.Count-$covered.Count);Transactions=$historical.Count;Verified=0;IndexCreated=$false;HistoricalIndexReconstructed=$false}
 }

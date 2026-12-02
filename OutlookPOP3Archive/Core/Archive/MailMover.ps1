@@ -758,7 +758,7 @@ function Move-OPAItemsWithLimit {
             -not (Test-Path -LiteralPath $journalIndexPath)) {
             if($ARCH4Batch -and $ARCH6DeferredPolicy -and $ConfirmDevLongArchive -and -not $Resume){
                 $proof=Assert-OPAARCH8c1MissingIndexProof -Transaction $Transaction -SourceStoreId ([string]$sourceFolders[0].StoreID) -ExistingArchiveParts $existingArchivePaths -DeferredEntryIds @($DeferredEntryIds)
-                Write-Host ('ARCH8c1 MISSING_INDEX_PROOF '+(ConvertTo-Json -InputObject $proof -Compress))
+                Write-Host ('ARCH8c2 MISSING_INDEX_PROOF '+(ConvertTo-Json -InputObject $proof -Compress))
             }else{
                 throw "Existing archive PSTs were found for source '$($Transaction.State.SourcePst)', but neither DuplicateIndex.json nor DuplicateIndex.jsonl exists. Refusing to start a new Archive transaction because previously archived messages cannot be excluded safely."
             }

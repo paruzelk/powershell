@@ -1530,11 +1530,14 @@ Describe 'ARCH8c1 completed all-Held history and missing-index fence' {
         Test-Path -LiteralPath (Join-Path $script:c1dir 'DuplicateIndex.json') | Should -BeFalse
         Test-Path -LiteralPath (Join-Path $script:c1dir 'DuplicateIndex.jsonl') | Should -BeFalse
     }
-    It 'rejects another archive part with no completed Held evidence' {
+    It 'reuses an additional correctly named archive part without historical Held evidence' {
         $extra=Join-Path ([IO.Path]::GetDirectoryName($script:c1.Archive)) 'fake.Archive-2021.pst'
         [IO.File]::WriteAllBytes($extra,[byte[]]@(1))
         $parts=$script:c1parts+@([pscustomobject]@{Path=$extra;Year=2021;Part=1})
-        {Assert-OPAARCH8c1MissingIndexProof -Transaction $script:c1next -SourceStoreId STORE -ExistingArchiveParts $parts -DeferredEntryIds $script:c1ids} | Should -Throw '*lack complete Held history*'
+        $proof=Assert-OPAARCH8c1MissingIndexProof -Transaction $script:c1next -SourceStoreId STORE -ExistingArchiveParts $parts -DeferredEntryIds $script:c1ids
+        $proof.Status | Should -BeExactly MissingIndexProvenAllHeld
+        $proof.ArchiveParts | Should -Be 2
+        $proof.ExistingPartsWithoutHeldHistory | Should -Be 1
     }
     It 'refuses a missing exclusion or mismatched store identity' {
         $ids=@($script:c1ids | Where-Object {$_ -ne 'S1'})
@@ -1555,10 +1558,71 @@ Describe 'ARCH8c1 completed all-Held history and missing-index fence' {
         $expected=[pscustomobject]@{Subject='Fake';Sender='synthetic@invalid';SourceEntryId='S1';ArchiveEntryId='A1';SourceSemanticWitness=[pscustomobject]@{SenderSha256=(Get-OPA265ARCH2bTextSha256 -Text 'synthetic@invalid')}}
         $out=@(Test-OPAArchiveItemFingerprint -Item $mail -Expected $expected -ReportDirectFailure -DiagnoseSenderMismatch 6>&1)
         $out[-1] | Should -BeFalse
-        $diag=($out | Where-Object {$_ -is [System.Management.Automation.InformationRecord]} | Out-String)
+        $diag=($out | Where-Object {$_ -is [System.Management.Automation.InformationRecord]} | Out-String -Width 4096)
         $diag | Should -Match 'DestinationSenderEmpty'
         $diag | Should -Match 'PlanMatchesSourceWitness'
         $diag | Should -Match 'DestinationDiffersFromSourceWitness'
         $diag | Should -Not -Match 'synthetic@invalid'
+    }
+}
+
+
+Describe 'ARCH8c2 new accounting epoch for existing archive PSTs' {
+    BeforeEach {
+        $global:OPADurabilityMode='Safe'
+        $script:c2dir=Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        [void][IO.Directory]::CreateDirectory($script:c2dir)
+        $script:c2source=Join-Path $script:c2dir 'clean.pst'
+        $script:c2archive=Join-Path $script:c2dir 'clean.Archive-2020.pst'
+        $script:c2part2=Join-Path $script:c2dir 'clean.Archive-2020-02.pst'
+        $script:c2foreign=Join-Path $script:c2dir 'PersonalArchive.pst'
+        foreach($p in @($script:c2source,$script:c2archive,$script:c2part2,$script:c2foreign)){[IO.File]::WriteAllBytes($p,[byte[]]@(1,2,3))}
+        $script:c2next=New-OPAArchiveTransaction -SourcePst $script:c2source -ArchivePst '' -Limit 500 -ArchiveGrouping YearQuarter -AccountEmail 'clean@invalid' -DurabilityMode Safe
+        Save-OPAArchiveTransaction -Transaction $script:c2next -Status Running -Step 'ARCH4 Batch Started' -WriteCheckpoint
+        $script:c2parts=@(Get-OPAArchivePstPartsOnDiskAll -SourcePst $script:c2source)
+        $script:c2txdir=[IO.Path]::GetDirectoryName($script:c2next.Path)
+    }
+    AfterEach {
+        Close-OPADuplicateJournalStreams
+        Close-OPAStepJournalStreams
+    }
+    It 'uses existing named parts with no history and ignores unrelated personal archive' {
+        $script:c2parts.Count | Should -Be 2
+        @($script:c2parts.Path) | Should -Contain $script:c2archive
+        @($script:c2parts.Path) | Should -Contain $script:c2part2
+        @($script:c2parts.Path) | Should -Not -Contain $script:c2foreign
+        $proof=Assert-OPAARCH8c1MissingIndexProof -Transaction $script:c2next -SourceStoreId STORE -ExistingArchiveParts $script:c2parts -DeferredEntryIds @()
+        $proof.Status | Should -BeExactly MissingIndexNewHistory
+        $proof.ArchiveParts | Should -Be 2
+        $proof.ExistingPartsWithoutHeldHistory | Should -Be 2
+        $proof.Held | Should -Be 0
+        $proof.IndexCreated | Should -BeFalse
+        $proof.HistoricalIndexReconstructed | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $script:c2txdir 'DuplicateIndex.jsonl') | Should -BeFalse
+        (Get-Item -LiteralPath $script:c2archive).Length | Should -Be 3
+        (Get-Item -LiteralPath $script:c2part2).Length | Should -Be 3
+    }
+    It 'refuses an unrelated filename even if explicitly supplied as an archive part' {
+        $parts=$script:c2parts+@([pscustomobject]@{Path=$script:c2foreign;Year=2020;Part=3})
+        {Assert-OPAARCH8c1MissingIndexProof -Transaction $script:c2next -SourceStoreId STORE -ExistingArchiveParts $parts -DeferredEntryIds @()} | Should -Throw '*invalid existing archive part*'
+    }
+    It 'allows another fresh batch after a completed zero-move recovery with no index' {
+        $state=Get-OPAARCH4ReturnedFromDisk -Transaction $script:c2next -SourceStoreId STORE
+        $v=New-ARCH4Verification -Count 0
+        $r=Complete-OPAARCH7cInterruptedBatch -Transaction $script:c2next -State $state -Verification $v -SourceStoreId STORE -ProfileName Outlook -ConfirmDevLongArchive
+        $r.Verified | Should -Be 0
+        $next=New-OPAArchiveTransaction -SourcePst $script:c2source -ArchivePst '' -Limit 500 -ArchiveGrouping YearQuarter -AccountEmail 'clean@invalid' -DurabilityMode Safe
+        Save-OPAArchiveTransaction -Transaction $next -Status Running -Step 'ARCH4 Batch Started' -WriteCheckpoint
+        $proof=Assert-OPAARCH8c1MissingIndexProof -Transaction $next -SourceStoreId STORE -ExistingArchiveParts $script:c2parts -DeferredEntryIds @()
+        $proof.Status | Should -BeExactly MissingIndexNewHistory
+    }
+    It 'does not treat surviving incomplete historical checkpoint as deleted history' {
+        $next=New-OPAArchiveTransaction -SourcePst $script:c2source -ArchivePst '' -Limit 500 -ArchiveGrouping YearQuarter -AccountEmail 'clean@invalid' -DurabilityMode Safe
+        Save-OPAArchiveTransaction -Transaction $next -Status Running -Step 'ARCH4 Batch Started' -WriteCheckpoint
+        {Assert-OPAARCH8c1MissingIndexProof -Transaction $next -SourceStoreId STORE -ExistingArchiveParts $script:c2parts -DeferredEntryIds @()} | Should -Throw '*incomplete or verified history*'
+    }
+    It 'does not accept orphan deferred history as a clean reset' {
+        [IO.File]::WriteAllText((Join-Path $script:c2txdir 'ARCH6-deferred-20000101-000000-abcdef00.jsonl'),'orphan')
+        {Assert-OPAARCH8c1MissingIndexProof -Transaction $script:c2next -SourceStoreId STORE -ExistingArchiveParts $script:c2parts -DeferredEntryIds @()} | Should -Throw '*orphan journal*'
     }
 }
