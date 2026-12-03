@@ -12,6 +12,7 @@
     "AutoWorkerEnabled": false
   },
   "Highlights": [
+    "ARCH8e3 DEV: SHA256-bound completed Deferred/Held proof memos with full replay fallback, linear source index ID preparation, roadmap reprioritized; 5038 expected tests.",
     "ARCH8e2 DEV: bounded EntryID Table source verification with original fallback, dictionary for full duplicate-index readback, local baseline documented; 5030 expected tests.",
     "ARCH8e1 DEV: aggregate worker timings and durable project handoff; 5022 expected tests; no optimization or production deployment yet.",
     "ARCH8c8 DEV: continuous run decision, recovery of zero-plan interrupted selection, transient backoff; 5019 expected tests.",
@@ -144,7 +145,7 @@
     "BW4k7v2aRealOutlookProviderBehaviorVerified": false,
     "BW4k7v2aProductionWorkerEnabled": false,
     "ExpectedTestContainers": 168,
-    "ExpectedPesterTests": 5030,
+    "ExpectedPesterTests": 5038,
     "ControlledJournalResolutionOptIn": true,
     "BoundedWorkerCanaryDevOptIn": true,
     "BoundedWorkerCanaryReadOnly": true,

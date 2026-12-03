@@ -2130,3 +2130,120 @@ Describe 'ARCH8e2 source table and index readback' {
         $lookup.ContainsKey('unknown') | Should -BeFalse
     }
 }
+
+Describe 'ARCH8e3 cached completed proof and linear source index preparation' {
+    BeforeAll {
+        function New-ARCH8e3ProofFixture {
+            param([switch]$Held)
+            if($Held){
+                $f=New-ARCH4Fixture -Count 3
+            }else{
+                $f=New-ARCH4Fixture -Count 3 -Returned 2
+                $skip=[pscustomobject]@{Step='Skipped';EntryId='S3';SourceFolderPath=$script:sourceFolder;ReceivedTime='2020-01-01T00:00:00';Message='ARCH6f3a deferred AttachmentTypeUnsupported: ARCH5 AttachmentTypeUnsupported: index=1 type=5 bytes=100'}
+                $f.Steps=@($f.Steps)+@($skip)
+            }
+            foreach($step in @($f.Steps | Where-Object {$_.Step -ceq 'Move Started'})){$step.SourceSemanticWitness | Add-Member -NotePropertyName Schema -NotePropertyValue Synthetic}
+            Save-ARCH4Fixture -Fixture $f -Interrupted
+            $tx=$f.Transaction
+            $state=Get-OPAARCH4ReturnedFromDisk -Transaction $tx -SourceStoreId STORE
+            $v=New-ARCH4Verification -Count $state.Returned
+            if($Held){$v.Verified=$false;$v.EntryIdsVerified=$false;$v.MissingEntryIds=@('ARCHIVE_ITEM_NOT_VERIFIED:S3')}
+            $result=Complete-OPAARCH7cInterruptedBatch -Transaction $tx -State $state -Verification $v -SourceStoreId STORE -ProfileName Outlook -ConfirmDevLongArchive
+            Close-OPAStepJournalStreams
+            $dir=[IO.Path]::GetDirectoryName($tx.Path)
+            return [pscustomobject]@{Tx=$tx;Dir=$dir;Params=@{SourcePst=$tx.State.SourcePst;SourceStoreId='STORE';ProfileName='Outlook';Directory=$dir;UseARCH8e3ProofCache=$true;IncludeRetryPlan=$true};Result=$result}
+        }
+    }
+    BeforeEach {
+        $global:OPADurabilityMode='Safe'
+        Mock Test-OPA265ARCH2bWitnessSchema {$true}
+    }
+    AfterEach {
+        Close-OPADuplicateJournalStreams
+        Close-OPAStepJournalStreams
+    }
+    It 'validates a real completed deferred fixture once and reuses only identical evidence' {
+        $f=New-ARCH8e3ProofFixture
+        $p=$f.Params
+        $m=New-OPAARCH8eMetrics
+        $a=Get-OPAARCH6DeferredIds @p -ARCH8eMetrics $m
+        $a.ExcludedIds | Should -BeExactly S3
+        $m.DeferredProofCacheMisses | Should -Be 1
+        $m.DeferredProofCacheWrites | Should -Be 1
+        Mock Get-OPAARCH6DeferredProof {throw 'unexpected full replay on memo hit'}
+        $b=Get-OPAARCH6DeferredIds @p -ARCH8eMetrics $m
+        $b.ExcludedIds | Should -BeExactly S3
+        @($b.RetryIds).Count | Should -Be 0
+        $m.DeferredProofCacheHits | Should -Be 1
+        Should -Invoke Get-OPAARCH6DeferredProof -Exactly -Times 0
+    }
+    It 'replays and rejects a changed original step journal despite a warm memo' {
+        $f=New-ARCH8e3ProofFixture;$p=$f.Params
+        [void](Get-OPAARCH6DeferredIds @p)
+        $path=Get-OPAStepJournalPath -Transaction $f.Tx
+        [IO.File]::AppendAllText($path,'{"Step":"Move Started"}',[Text.UTF8Encoding]::new($false))
+        {Get-OPAARCH6DeferredIds @p} | Should -Throw
+    }
+    It 'does not trust a warm memo when the original operation journal is missing' {
+        $f=New-ARCH8e3ProofFixture;$p=$f.Params
+        [void](Get-OPAARCH6DeferredIds @p)
+        [IO.File]::Delete((Get-OPAARCH4OperationPath -Transaction $f.Tx))
+        {Get-OPAARCH6DeferredIds @p} | Should -Throw
+    }
+    It 'rejects changed ledger rows even with a warm memo' {
+        $f=New-ARCH8e3ProofFixture;$p=$f.Params
+        [void](Get-OPAARCH6DeferredIds @p)
+        $ledger=Join-Path $f.Dir ('ARCH6-deferred-'+$f.Tx.TransactionId+'.jsonl')
+        $raw=[IO.File]::ReadAllText($ledger).Replace('AttachmentTypeUnsupported','FolderRouteUnavailable')
+        [IO.File]::WriteAllText($ledger,$raw,[Text.UTF8Encoding]::new($false))
+        {Get-OPAARCH6DeferredIds @p} | Should -Throw '*proof differs*'
+    }
+    It 'rebuilds a damaged disposable memo without changing any original evidence' {
+        $f=New-ARCH8e3ProofFixture;$p=$f.Params
+        [void](Get-OPAARCH6DeferredIds @p)
+        $cache=Join-Path $f.Dir ('ARCH8e3-proof-Deferred-'+$f.Tx.TransactionId+'.cache')
+        $path=Get-OPAARCH4OperationPath -Transaction $f.Tx
+        $hash=(Get-FileHash -LiteralPath $path).Hash
+        [IO.File]::WriteAllText($cache,'invalid')
+        $m=New-OPAARCH8eMetrics
+        (Get-OPAARCH6DeferredIds @p -ARCH8eMetrics $m).ExcludedIds | Should -BeExactly S3
+        $m.DeferredProofCacheMisses | Should -Be 1
+        $m.DeferredProofCacheWrites | Should -Be 1
+        (Get-FileHash -LiteralPath $path).Hash | Should -BeExactly $hash
+    }
+    It 'reuses a proven Held exclusion without claiming Verified or retry' {
+        $f=New-ARCH8e3ProofFixture -Held;$p=$f.Params
+        $m=New-OPAARCH8eMetrics
+        (Get-OPAARCH6DeferredIds @p -ARCH8eMetrics $m).ExcludedIds | Should -BeExactly S3
+        $f.Result.VerificationHeld | Should -Be 1
+        $m.DeferredProofCacheWrites | Should -Be 1
+        Mock Get-OPAARCH4ReturnedFromDisk {throw 'unexpected full Held replay'}
+        $b=Get-OPAARCH6DeferredIds @p -ARCH8eMetrics $m
+        $b.ExcludedIds | Should -BeExactly S3
+        @($b.RetryIds).Count | Should -Be 0
+        $m.DeferredProofCacheHits | Should -Be 1
+        Should -Invoke Get-OPAARCH4ReturnedFromDisk -Exactly -Times 0
+    }
+    It 'retains original store and profile validation on cached deferred history' {
+        $f=New-ARCH8e3ProofFixture;$p=$f.Params
+        [void](Get-OPAARCH6DeferredIds @p)
+        $p.SourceStoreId='OTHER'
+        {Get-OPAARCH6DeferredIds @p} | Should -Throw '*source/profile/store mismatch*'
+        $p.SourceStoreId='STORE';$p.ProfileName='OtherProfile'
+        {Get-OPAARCH6DeferredIds @p} | Should -Throw '*source/profile/store mismatch*'
+    }
+    It 'selects only the matching source IDs in a single pass through a shared index' {
+        $source=Join-Path $TestDrive 'one.pst'
+        $other=Join-Path $TestDrive 'two.pst'
+        $idx=[pscustomobject]@{Entries=@(
+            [pscustomobject]@{SourcePst=$source;SourceEntryId='A'},
+            [pscustomobject]@{SourcePst=$source.ToUpperInvariant();SourceEntryId='a'},
+            [pscustomobject]@{SourcePst=$other;SourceEntryId='OTHER'},
+            [pscustomobject]@{SourcePst='';SourceEntryId='INVALID'},
+            [pscustomobject]@{SourcePst=$source;SourceEntryId=''},
+            [pscustomobject]@{SourcePst=$source;SourceEntryId='B'}
+        )}
+        (@(Get-OPAARCH8e3SourceIndexIds -Index $idx -SourcePst $source) -join ',') | Should -BeExactly 'A,B'
+        @(Get-OPAARCH8e3SourceIndexIds -Index $null -SourcePst $source).Count | Should -Be 0
+    }
+}

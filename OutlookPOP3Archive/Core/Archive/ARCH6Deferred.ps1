@@ -112,8 +112,117 @@ function Get-OPAARCH8c7RetryDecision {
     return [pscustomobject]@{Eligible=($mayRetry -and $NowUtc -ge $due);MayHaveLaterTerminalDisposition=$mayRetry;Attempts=$Rows.Count;NextEligibleUtc=$due}
 }
 
+# ARCH8e3: disposable proof memo, never a Move receipt or a recovery journal.
+# Only explicit long fresh Archive under the existing directory lease uses it.
+# The local directory is trusted to the same extent as the original journals.
+# A memo is accepted only for exact scope and bytes of previously validated
+# evidence; it is NOT an authentication mechanism against a malicious writer
+# with access to both the journals and the memo. Bump the domain on changes to
+# proof validation. No timestamps/length-only shortcut, no proof deletion.
+function Get-OPAARCH8e3ProofFingerprint {
+    [CmdletBinding()]
+    param([string]$Directory,[string]$SourcePst,[string]$SourceStoreId,[string]$ProfileName,
+          [string]$TransactionId,[ValidateSet('Deferred','Held')][string]$Kind,[string]$LedgerText)
+    if($TransactionId -cnotmatch '^\d{8}-\d{6}-[a-f0-9]{8}$'){return}
+    $sha=$null
+    try{
+        $dir=[IO.Path]::GetFullPath($Directory)
+        $source=[IO.Path]::GetFullPath($SourcePst)
+        if($dir -ine (Join-Path ([IO.Path]::GetDirectoryName($source)) 'OutlookPOP3Archive-Transactions') -or
+           ([IO.File]::GetAttributes($dir) -band [IO.FileAttributes]::ReparsePoint) -ne 0){return}
+        $ledgerName=if($Kind -ceq 'Deferred'){'ARCH6-deferred-'+$TransactionId+'.jsonl'}else{'ARCH8a3-held-'+$TransactionId+'.json'}
+        $heldName='ARCH8a3-held-'+$TransactionId+'.json'
+        $names=@(($TransactionId+'.json'),($TransactionId+'.steps.jsonl'),($TransactionId+'.arch4.operations.jsonl'),$ledgerName)
+        if($Kind -ceq 'Deferred'){$names+=@($heldName)}
+        $sha=[Security.Cryptography.SHA256]::Create()
+        $proof=[ordered]@{Domain='OPA-ARCH8e3-Proof-1';Directory=$dir;Source=$source;Store=$SourceStoreId;Profile=$ProfileName;Transaction=$TransactionId;Kind=$Kind;Files=[ordered]@{}}
+        foreach($name in $names){
+            $path=Join-Path $dir $name
+            if(-not [IO.File]::Exists($path)){
+                # Zero-Move batches without operation files use the original
+                # proof path. Only the optional Deferred hold ledger may be absent.
+                if($Kind -ceq 'Deferred' -and $name -ceq $heldName){$proof.Files[$name]='ABSENT';continue}
+                return
+            }
+            if(([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -ne 0){return}
+            $fs=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+            try{$digest=[BitConverter]::ToString($sha.ComputeHash($fs)).Replace('-','').ToLowerInvariant()}
+            finally{$fs.Dispose()}
+            $proof.Files[$name]=$digest
+        }
+        # Bind the caller's already parsed ledger to the actual file. A
+        # mismatch cannot populate or use a memo, even during a manual edit.
+        if([IO.File]::ReadAllText((Join-Path $dir $ledgerName),[Text.Encoding]::UTF8) -cne $LedgerText){return}
+        $bytes=[Text.UTF8Encoding]::new($false).GetBytes((ConvertTo-Json -InputObject $proof -Depth 5 -Compress))
+        return [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()
+    }catch{
+        # Optional optimization; caller still executes the ORIGINAL proof.
+        return
+    }finally{if($null -ne $sha){$sha.Dispose()}}
+}
+
+function Test-OPAARCH8e3ProofMemo {
+    param([string]$Path,[string]$Fingerprint)
+    if($Fingerprint -cnotmatch '^[a-f0-9]{64}$'){return $false}
+    try{
+        if(-not [IO.File]::Exists($Path) -or
+           ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+           ([IO.FileInfo]::new($Path)).Length -gt 128){return $false}
+        return ([IO.File]::ReadAllText($Path,[Text.Encoding]::UTF8) -ceq ('OPA-ARCH8e3-Proof-1:'+$Fingerprint+[char]10))
+    }catch{return $false}
+}
+
+function Save-OPAARCH8e3ProofMemo {
+    param([string]$Path,[string]$Fingerprint)
+    if($Fingerprint -cnotmatch '^[a-f0-9]{64}$'){return $false}
+    $tmp=$Path+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
+    $backup=$tmp+'.bak'
+    try{
+        if([IO.File]::Exists($Path) -and ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) -ne 0){return $false}
+        [IO.File]::WriteAllText($tmp,('OPA-ARCH8e3-Proof-1:'+$Fingerprint+[char]10),[Text.UTF8Encoding]::new($false))
+        if([IO.File]::Exists($Path)){[IO.File]::Replace($tmp,$Path,$backup)}
+        else{[IO.File]::Move($tmp,$Path)}
+        return (Test-OPAARCH8e3ProofMemo -Path $Path -Fingerprint $Fingerprint)
+    }catch{return $false}
+    finally{
+        # Memo loss on interruption is harmless; never remove any original.
+        foreach($p in @($tmp,$backup)){try{if([IO.File]::Exists($p)){[IO.File]::Delete($p)}}catch{}}
+    }
+}
+
+function Get-OPAARCH8e3ProofMemoState {
+    param([string]$Directory,[string]$SourcePst,[string]$SourceStoreId,[string]$ProfileName,
+          [string]$TransactionId,[ValidateSet('Deferred','Held')][string]$Kind,[string]$LedgerText,
+          [System.Collections.IDictionary]$Metrics)
+    $tick=[Diagnostics.Stopwatch]::GetTimestamp()
+    $fingerprint=Get-OPAARCH8e3ProofFingerprint -Directory $Directory -SourcePst $SourcePst -SourceStoreId $SourceStoreId -ProfileName $ProfileName -TransactionId $TransactionId -Kind $Kind -LedgerText $LedgerText
+    $path=Join-Path $Directory ('ARCH8e3-proof-'+$Kind+'-'+$TransactionId+'.cache')
+    $hit=Test-OPAARCH8e3ProofMemo -Path $path -Fingerprint $fingerprint
+    if($null -ne $Metrics){
+        $Metrics.DeferredProofFingerprintTicks += [Diagnostics.Stopwatch]::GetTimestamp()-$tick
+        if($hit){$Metrics.DeferredProofCacheHits++}else{$Metrics.DeferredProofCacheMisses++}
+    }
+    [pscustomobject]@{Path=$path;Fingerprint=$fingerprint;Hit=$hit}
+}
+
+function Save-OPAARCH8e3ValidatedProofMemo {
+    param([object]$Memo,[string]$Directory,[string]$SourcePst,[string]$SourceStoreId,[string]$ProfileName,
+          [string]$TransactionId,[ValidateSet('Deferred','Held')][string]$Kind,[string]$LedgerText,
+          [System.Collections.IDictionary]$Metrics)
+    if($null -eq $Memo -or -not $Memo.Fingerprint){return}
+    $tick=[Diagnostics.Stopwatch]::GetTimestamp()
+    # Rehash after successful original replay. A changed input is not cached.
+    $after=Get-OPAARCH8e3ProofFingerprint -Directory $Directory -SourcePst $SourcePst -SourceStoreId $SourceStoreId -ProfileName $ProfileName -TransactionId $TransactionId -Kind $Kind -LedgerText $LedgerText
+    if($null -ne $Metrics){$Metrics.DeferredProofFingerprintTicks += [Diagnostics.Stopwatch]::GetTimestamp()-$tick}
+    if($after -ceq $Memo.Fingerprint){
+        $saved=Save-OPAARCH8e3ProofMemo -Path $Memo.Path -Fingerprint $after
+        if($saved -and $null -ne $Metrics){$Metrics.DeferredProofCacheWrites++}
+    }
+}
+
 function Get-OPAARCH6DeferredIds {
-    param([string]$SourcePst,[string]$SourceStoreId,[string]$ProfileName,[string]$Directory,[switch]$IncludeRetryPlan)
+    param([string]$SourcePst,[string]$SourceStoreId,[string]$ProfileName,[string]$Directory,[switch]$IncludeRetryPlan,
+          [switch]$UseARCH8e3ProofCache,[System.Collections.IDictionary]$ARCH8eMetrics)
     $seen=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     $history=@{};$decisions=@{}
     $retry=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
@@ -125,10 +234,23 @@ function Get-OPAARCH6DeferredIds {
         if($d.Schema -cne '2.6.5-ARCH6f3a.Deferred.1' -or [string]$d.TransactionId -cnotmatch '^\d{8}-\d{6}-[a-f0-9]{8}$' -or $file.Name -cne ('ARCH6-deferred-'+$d.TransactionId+'.jsonl')){throw 'ARCH6f3a invalid deferred ledger.'}
         if([string]$d.SourcePst -ine $SourcePst){continue}
         if([string]$d.StoreId -ine $SourceStoreId -or [string]$d.Profile -ine $ProfileName){throw 'ARCH6f3a deferred source/profile/store mismatch.'}
-        $tx=Get-OPAArchiveTransaction -SourcePst $SourcePst -TransactionId $d.TransactionId
-        if([string]$tx.State.SourcePst -ine $SourcePst){throw 'ARCH6f3a checkpoint source mismatch.'}
-        $proof=@(Get-OPAARCH6DeferredProof -Transaction $tx -SourceStoreId $SourceStoreId)
-        if($proof.Count -eq 0 -or (ConvertTo-Json -InputObject $proof -Depth 8 -Compress) -cne (ConvertTo-Json -InputObject @($d.Rows) -Depth 8 -Compress)){throw 'ARCH6f3a deferred proof differs from original journals.'}
+        $memo=$null
+        if($UseARCH8e3ProofCache){
+            $memo=Get-OPAARCH8e3ProofMemoState -Directory $Directory -SourcePst $SourcePst -SourceStoreId $SourceStoreId -ProfileName $ProfileName -TransactionId $d.TransactionId -Kind Deferred -LedgerText $raw -Metrics $ARCH8eMetrics
+        }
+        if($null -ne $memo -and $memo.Hit){
+            # Identical original evidence, including the exact already-proven
+            # ledger. Cross-transaction exclusions/retry decisions still run.
+            $proof=@($d.Rows)
+        }else{
+            $tx=Get-OPAArchiveTransaction -SourcePst $SourcePst -TransactionId $d.TransactionId
+            if([string]$tx.State.SourcePst -ine $SourcePst){throw 'ARCH6f3a checkpoint source mismatch.'}
+            $proof=@(Get-OPAARCH6DeferredProof -Transaction $tx -SourceStoreId $SourceStoreId)
+            if($proof.Count -eq 0 -or (ConvertTo-Json -InputObject $proof -Depth 8 -Compress) -cne (ConvertTo-Json -InputObject @($d.Rows) -Depth 8 -Compress)){throw 'ARCH6f3a deferred proof differs from original journals.'}
+            if($UseARCH8e3ProofCache){
+                Save-OPAARCH8e3ValidatedProofMemo -Memo $memo -Directory $Directory -SourcePst $SourcePst -SourceStoreId $SourceStoreId -ProfileName $ProfileName -TransactionId $d.TransactionId -Kind Deferred -LedgerText $raw -Metrics $ARCH8eMetrics
+            }
+        }
         foreach($r in $proof){
             $id=[string]$r.EntryId
             if(-not $id){throw 'ARCH8c7 empty deferred identity.'}
@@ -146,21 +268,37 @@ function Get-OPAARCH6DeferredIds {
     $heldSeen=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach($file in @(Get-ChildItem -LiteralPath $Directory -Filter 'ARCH8a3-held-*.json' -File)){
         if(($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'ARCH8a3 redirected hold ledger.'}
-        $data=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($file.FullName,[Text.Encoding]::UTF8)) -ErrorAction Stop
+        $heldRaw=[IO.File]::ReadAllText($file.FullName,[Text.Encoding]::UTF8)
+        $data=ConvertFrom-Json -InputObject $heldRaw -ErrorAction Stop
         if($data.Schema -cne '2.6.5-ARCH8a3.Held.1' -or $data.TransactionId -cnotmatch '^\d{8}-\d{6}-[a-f0-9]{8}$' -or $file.Name -cne ('ARCH8a3-held-'+$data.TransactionId+'.json')){throw 'ARCH8a3 invalid hold ledger.'}
         if($data.SourcePst -ine $SourcePst){continue}
         if($data.StoreId -ine $SourceStoreId){throw 'ARCH8a3 hold store mismatch.'}
-        $tx=Get-OPAArchiveTransaction -SourcePst $SourcePst -TransactionId $data.TransactionId
-        if($tx.State.Status -cne 'Completed'){throw 'ARCH8a3 unfinished hold; Resume required.'}
-        $state=Get-OPAARCH4ReturnedFromDisk -Transaction $tx -SourceStoreId $SourceStoreId -AllowIndeterminateItem
-        $steps=@(Read-OPAARCH4StepRecords -Path (Get-OPAStepJournalPath -Transaction $tx))
-        $review=Get-OPAARCH7cInterruptedReview -Transaction $tx -State $state -Steps $steps -ConfirmDevLongArchive
-        if(-not $review.RecoveryMarkerPresent -or $review.VerificationHeld -lt 1 -or $state.Reconciled -ne ($state.Returned-$review.VerificationHeld)){throw 'ARCH8a3 hold completion proof invalid.'}
-        foreach($h in @(Get-OPAARCH8a3StateHeldRows -State $state)){
+        $memo=$null;$tx=$null
+        if($UseARCH8e3ProofCache){
+            $memo=Get-OPAARCH8e3ProofMemoState -Directory $Directory -SourcePst $SourcePst -SourceStoreId $SourceStoreId -ProfileName $ProfileName -TransactionId $data.TransactionId -Kind Held -LedgerText $heldRaw -Metrics $ARCH8eMetrics
+        }
+        if($null -ne $memo -and $memo.Hit){
+            $heldRows=@($data.Rows)
+        }else{
+            $tx=Get-OPAArchiveTransaction -SourcePst $SourcePst -TransactionId $data.TransactionId
+            if($tx.State.Status -cne 'Completed'){throw 'ARCH8a3 unfinished hold; Resume required.'}
+            $state=Get-OPAARCH4ReturnedFromDisk -Transaction $tx -SourceStoreId $SourceStoreId -AllowIndeterminateItem
+            $steps=@(Read-OPAARCH4StepRecords -Path (Get-OPAStepJournalPath -Transaction $tx))
+            $review=Get-OPAARCH7cInterruptedReview -Transaction $tx -State $state -Steps $steps -ConfirmDevLongArchive
+            if(-not $review.RecoveryMarkerPresent -or $review.VerificationHeld -lt 1 -or $state.Reconciled -ne ($state.Returned-$review.VerificationHeld)){throw 'ARCH8a3 hold completion proof invalid.'}
+            $heldRows=@(Get-OPAARCH8a3StateHeldRows -State $state)
+            if($UseARCH8e3ProofCache){
+                Save-OPAARCH8e3ValidatedProofMemo -Memo $memo -Directory $Directory -SourcePst $SourcePst -SourceStoreId $SourceStoreId -ProfileName $ProfileName -TransactionId $data.TransactionId -Kind Held -LedgerText $heldRaw -Metrics $ARCH8eMetrics
+            }
+        }
+        foreach($h in $heldRows){
             $id=[string]$h.SourceEntryId
             if(-not $heldSeen.Add($id)){throw 'ARCH8a3 duplicate held identity.'}
             if($seen.Contains($id)){
                 if(-not $decisions.ContainsKey($id) -or -not $decisions[$id].MayHaveLaterTerminalDisposition){throw 'ARCH8a3 duplicate held identity.'}
+                # A rare cross-history retry/Held overlap still needs the
+                # original checkpoint start time. Do not cache the retry decision.
+                if($null -eq $tx){$tx=Get-OPAArchiveTransaction -SourcePst $SourcePst -TransactionId $data.TransactionId}
                 $started=[datetimeoffset]::MinValue
                 if(-not [datetimeoffset]::TryParse([string]$tx.State.Started,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::None,[ref]$started) -or $started -lt $decisions[$id].NextEligibleUtc){throw 'ARCH8c7 Held precedes eligible retry.'}
             }

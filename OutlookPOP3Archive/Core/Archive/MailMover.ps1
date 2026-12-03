@@ -641,6 +641,30 @@ function Save-OPAFlushDirtyIndexes {
     return
 }
 
+# ARCH8e3: only the explicit long fresh Archive path has a single shared
+# index instance for every part. Avoid repeated Select-Object -Unique and
+# path normalization for every record. Old Resume and legacy paths unchanged.
+function Get-OPAARCH8e3SourceIndexIds {
+    [CmdletBinding()]
+    param([AllowNull()][object]$Index,[string]$SourcePst)
+    if($null -eq $Index){return}
+    $source=[IO.Path]::GetFullPath($SourcePst)
+    $scope=[System.Collections.Generic.Dictionary[string,bool]]::new([StringComparer]::OrdinalIgnoreCase)
+    $ids=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach($entry in @($Index.Entries)){
+        if($null -eq $entry){continue}
+        $raw=[string]$entry.SourcePst
+        if(-not $scope.ContainsKey($raw)){
+            $matchesSource=$false
+            try{$matchesSource=([IO.Path]::GetFullPath($raw) -ieq $source)}catch{}
+            $scope.Add($raw,$matchesSource)
+        }
+        if(-not $scope[$raw]){continue}
+        $id=[string]$entry.SourceEntryId
+        if($id -and $ids.Add($id)){$id}
+    }
+}
+
 function Move-OPAItemsWithLimit {
     [CmdletBinding()]
     param(
@@ -772,7 +796,9 @@ function Move-OPAItemsWithLimit {
                 throw "Existing archive PSTs were found for source '$($Transaction.State.SourcePst)', but neither DuplicateIndex.json nor DuplicateIndex.jsonl exists. Refusing to start a new Archive transaction because previously archived messages cannot be excluded safely."
             }
         }
+        $arch8eImportTick=[Diagnostics.Stopwatch]::GetTimestamp()
         $sharedIndex = Import-OPADuplicateIndex -ArchivePst ([string]$existingArchivePaths[0].Path)
+        if($null -ne $ARCH8eMetrics -and $ARCH8eMetrics.Contains('IndexImportTicks')){$ARCH8eMetrics.IndexImportTicks=[Diagnostics.Stopwatch]::GetTimestamp()-$arch8eImportTick}
         # Heal from the durable step journal before selecting candidates: any
         # move journaled but not yet index-flushed (crashed run) is re-added.
         if(-not $ARCH3lSyntheticPart2Boundary){
@@ -795,16 +821,23 @@ function Move-OPAItemsWithLimit {
         }
     }
 
-    $sourcePstForIndex = [IO.Path]::GetFullPath([string]$Transaction.State.SourcePst)
-    $indexEntries = @($allIndexes.Values | Select-Object -Unique | ForEach-Object { $_.Entries } | Where-Object {
-        try { [IO.Path]::GetFullPath([string]$_.SourcePst) -ieq $sourcePstForIndex } catch { $false }
-    })
+    $arch8eFilterTick=[Diagnostics.Stopwatch]::GetTimestamp()
+    if($ConfirmDevLongArchive -and -not $Resume){
+        $indexEntries=@()
+        $duplicateIds=@(Get-OPAARCH8e3SourceIndexIds -Index $sharedIndex -SourcePst ([string]$Transaction.State.SourcePst))
+    }else{
+        $sourcePstForIndex = [IO.Path]::GetFullPath([string]$Transaction.State.SourcePst)
+        $indexEntries = @($allIndexes.Values | Select-Object -Unique | ForEach-Object { $_.Entries } | Where-Object {
+            try { [IO.Path]::GetFullPath([string]$_.SourcePst) -ieq $sourcePstForIndex } catch { $false }
+        })
 
-    if ($Resume) {
-        $duplicateIds = @($indexEntries | Where-Object { [string]$_.TransactionId -eq [string]$Transaction.TransactionId } | ForEach-Object { [string]$_.SourceEntryId } | Where-Object { $_ } | Select-Object -Unique)
-    } else {
-        $duplicateIds = @($indexEntries | ForEach-Object { [string]$_.SourceEntryId } | Where-Object { $_ } | Select-Object -Unique)
+        if ($Resume) {
+            $duplicateIds = @($indexEntries | Where-Object { [string]$_.TransactionId -eq [string]$Transaction.TransactionId } | ForEach-Object { [string]$_.SourceEntryId } | Where-Object { $_ } | Select-Object -Unique)
+        } else {
+            $duplicateIds = @($indexEntries | ForEach-Object { [string]$_.SourceEntryId } | Where-Object { $_ } | Select-Object -Unique)
+        }
     }
+    if($null -ne $ARCH8eMetrics -and $ARCH8eMetrics.Contains('IndexSourceFilterTicks')){$ARCH8eMetrics.IndexSourceFilterTicks=[Diagnostics.Stopwatch]::GetTimestamp()-$arch8eFilterTick}
 
     $indexedIds=@($duplicateIds)
     if($ARCH6DeferredPolicy){$duplicateIds=@($duplicateIds)+@($DeferredEntryIds)}

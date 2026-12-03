@@ -454,7 +454,7 @@ function Complete-OPAARCH6InterruptedBatch {
 function New-OPAARCH8eMetrics {
     [CmdletBinding()]
     param()
-    return [ordered]@{FolderDiscoveryTicks=0L;DeferredHistoryTicks=0L;IndexPreparationTicks=0L;SelectionTicks=0L;ItemOpenTicks=0L;DestinationResolveTicks=0L;SemanticWitnessTicks=0L;IntentWriteTicks=0L;MoveTicks=0L;ReceiptWriteTicks=0L;MoveLoopTicks=0L;SourceVerificationTicks=0L;ArchiveVerificationTicks=0L;VerificationTotalTicks=0L;CommitTicks=0L;MoveCalls=0;MoveReturns=0;SourceItemsVisited=0;SourceTableFolders=0;SourceTableFallbackFolders=0;SourceTableBlocks=0;SourceTableRowsVisited=0;SourceLegacyItemsVisited=0;CommitIndexReadbackTicks=0L;CommitIndexLookupTicks=0L}
+    return [ordered]@{FolderDiscoveryTicks=0L;DeferredHistoryTicks=0L;IndexPreparationTicks=0L;SelectionTicks=0L;ItemOpenTicks=0L;DestinationResolveTicks=0L;SemanticWitnessTicks=0L;IntentWriteTicks=0L;MoveTicks=0L;ReceiptWriteTicks=0L;MoveLoopTicks=0L;SourceVerificationTicks=0L;ArchiveVerificationTicks=0L;VerificationTotalTicks=0L;CommitTicks=0L;MoveCalls=0;MoveReturns=0;SourceItemsVisited=0;SourceTableFolders=0;SourceTableFallbackFolders=0;SourceTableBlocks=0;SourceTableRowsVisited=0;SourceLegacyItemsVisited=0;CommitIndexReadbackTicks=0L;CommitIndexLookupTicks=0L;DeferredProofCacheHits=0;DeferredProofCacheMisses=0;DeferredProofCacheWrites=0;DeferredProofFingerprintTicks=0L;IndexImportTicks=0L;IndexSourceFilterTicks=0L}
 }
 function ConvertTo-OPAARCH8eMetrics {
     [CmdletBinding()]
@@ -545,7 +545,7 @@ function Invoke-OPAARCH4Batch {
             $arch8ePhaseStart=[Diagnostics.Stopwatch]::GetTimestamp()
             if($ARCH6DeferredPolicy){
                 if($ConfirmDevLongArchive){
-                    $retryPlan=Get-OPAARCH6DeferredIds -SourcePst $source -SourceStoreId $storeId -ProfileName ([string]$Discovery.Profile) -Directory $dir -IncludeRetryPlan
+                    $retryPlan=Get-OPAARCH6DeferredIds -SourcePst $source -SourceStoreId $storeId -ProfileName ([string]$Discovery.Profile) -Directory $dir -IncludeRetryPlan -UseARCH8e3ProofCache -ARCH8eMetrics $arch8eMetrics
                     $deferredIds=@($retryPlan.ExcludedIds);$deferredRetryIds=@($retryPlan.RetryIds)
                 }else{$deferredIds=@(Get-OPAARCH6DeferredIds -SourcePst $source -SourceStoreId $storeId -ProfileName ([string]$Discovery.Profile) -Directory $dir)}
             }
