@@ -247,12 +247,26 @@ function Get-OPAARCH4ReturnedFromDisk {
     return (Get-OPAARCH4ReturnedState -Transaction $Transaction -Steps $steps -Events $events -SourceStoreId $SourceStoreId -AllowIndeterminateItem:$AllowIndeterminateItem)
 }
 
+# In-memory lookup built only from a freshly imported index. No persistent
+# cache or changed last-wins import policy; preserve the old first-match lookup.
+function Get-OPAARCH8e2IndexLookup {
+    [CmdletBinding()]
+    param([object]$Index)
+    $lookup=[System.Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach($entry in @($Index.Entries)){
+        if($null -eq $entry){continue}
+        $id=[string]$entry.SourceEntryId
+        if(-not [string]::IsNullOrWhiteSpace($id) -and -not $lookup.ContainsKey($id)){$lookup.Add($id,$entry)}
+    }
+    return ,$lookup
+}
+
 function Complete-OPAARCH4VerifiedBatch {
     [CmdletBinding()]
     param([Parameter(Mandatory=$true)][object]$Transaction,
           [Parameter(Mandatory=$true)][object]$State,
           [Parameter(Mandatory=$true)][object]$Verification,
-          [Parameter(Mandatory=$true)][string]$SourceStoreId,[switch]$AllowItemHold)
+          [Parameter(Mandatory=$true)][string]$SourceStoreId,[switch]$AllowItemHold,[System.Collections.IDictionary]$ARCH8eMetrics)
     if(-not $Verification.Verified -or -not $Verification.EntryIdsVerified -or
        -not $Verification.SemanticWitnessRequired -or -not $Verification.AllRequiredOriginalSemanticWitnessesPresent -or
        [int]$Verification.ExpectedMoved -ne $State.Returned -or
@@ -298,14 +312,22 @@ function Complete-OPAARCH4VerifiedBatch {
             }
         }
         Close-OPADuplicateJournalStreams
+        $arch8eIndexTick=[Diagnostics.Stopwatch]::GetTimestamp()
         $readback=Import-OPADuplicateIndex -ArchivePst $rows[0].ArchivePst
+        if($null -ne $ARCH8eMetrics){$ARCH8eMetrics.CommitIndexReadbackTicks=[Diagnostics.Stopwatch]::GetTimestamp()-$arch8eIndexTick}
+        $arch8eIndexTick=[Diagnostics.Stopwatch]::GetTimestamp()
+        # Read back the FULL original on-disk index, as before. Build a
+        # transient dictionary once instead of scanning all entries per row.
+        $readbackLookup=Get-OPAARCH8e2IndexLookup -Index $readback
         foreach($r in $rows){
-            $e=Test-OPADuplicateEntry -Index $readback -SourceEntryId $r.SourceEntryId
+            $e=$null
+            if($readbackLookup.ContainsKey([string]$r.SourceEntryId)){$e=$readbackLookup[[string]$r.SourceEntryId]}
             if($null -eq $e -or [string]$e.ArchiveEntryId -ine $r.ArchiveEntryId -or
                [string]$e.ArchivePst -ine $r.ArchivePst -or [string]$e.TransactionId -cne [string]$Transaction.TransactionId){
                 throw 'ARCH4 shared DuplicateIndex readback incomplete.'
             }
         }
+        if($null -ne $ARCH8eMetrics){$ARCH8eMetrics.CommitIndexLookupTicks=[Diagnostics.Stopwatch]::GetTimestamp()-$arch8eIndexTick}
     }
     $logical=[long]0
     foreach($r in $rows){$logical+=[long]$r.Size}
@@ -432,7 +454,7 @@ function Complete-OPAARCH6InterruptedBatch {
 function New-OPAARCH8eMetrics {
     [CmdletBinding()]
     param()
-    return [ordered]@{FolderDiscoveryTicks=0L;DeferredHistoryTicks=0L;IndexPreparationTicks=0L;SelectionTicks=0L;ItemOpenTicks=0L;DestinationResolveTicks=0L;SemanticWitnessTicks=0L;IntentWriteTicks=0L;MoveTicks=0L;ReceiptWriteTicks=0L;MoveLoopTicks=0L;SourceVerificationTicks=0L;ArchiveVerificationTicks=0L;VerificationTotalTicks=0L;CommitTicks=0L;MoveCalls=0;MoveReturns=0;SourceItemsVisited=0}
+    return [ordered]@{FolderDiscoveryTicks=0L;DeferredHistoryTicks=0L;IndexPreparationTicks=0L;SelectionTicks=0L;ItemOpenTicks=0L;DestinationResolveTicks=0L;SemanticWitnessTicks=0L;IntentWriteTicks=0L;MoveTicks=0L;ReceiptWriteTicks=0L;MoveLoopTicks=0L;SourceVerificationTicks=0L;ArchiveVerificationTicks=0L;VerificationTotalTicks=0L;CommitTicks=0L;MoveCalls=0;MoveReturns=0;SourceItemsVisited=0;SourceTableFolders=0;SourceTableFallbackFolders=0;SourceTableBlocks=0;SourceTableRowsVisited=0;SourceLegacyItemsVisited=0;CommitIndexReadbackTicks=0L;CommitIndexLookupTicks=0L}
 }
 function ConvertTo-OPAARCH8eMetrics {
     [CmdletBinding()]
@@ -622,7 +644,7 @@ function Invoke-OPAARCH4Batch {
         if($RecoverLiveInterrupted -and $state.Returned -eq 0){
             $result=[pscustomobject]@{Verified=$true;EntryIdsVerified=$true;SemanticWitnessRequired=$true;AllRequiredOriginalSemanticWitnessesPresent=$true;ExpectedMoved=0;ExpectedEntryIdsChecked=0;MissingEntryIds=@();WarningEntryIds=@()}
         }else{
-        $result=Test-OPAArchiveMoves -Namespace $Session.Namespace -SourceFolder $folders -ArchiveStores $stores -ExpectedMoved $state.Returned -ExpectedMoves @($state.Rows) -RequireSemanticWitness -RequireSourceAbsentAcrossFolders -BoundedSourceIdMemory:$ARCH5Batch -AllowDirectItemHold:$ConfirmDevLongArchive -ARCH8eMetrics $arch8eMetrics
+        $result=Test-OPAArchiveMoves -Namespace $Session.Namespace -SourceFolder $folders -ArchiveStores $stores -ExpectedMoved $state.Returned -ExpectedMoves @($state.Rows) -RequireSemanticWitness -RequireSourceAbsentAcrossFolders -BoundedSourceIdMemory:$ARCH5Batch -AllowDirectItemHold:$ConfirmDevLongArchive -ARCH8eMetrics $arch8eMetrics -UseARCH8e2SourceTable:$ConfirmDevLongArchive
         }
         if($null -ne $arch8eMetrics){$arch8eMetrics.VerificationTotalTicks=[Diagnostics.Stopwatch]::GetTimestamp()-$arch8ePhaseStart}
         $arch8ePhaseStart=[Diagnostics.Stopwatch]::GetTimestamp()
@@ -638,7 +660,7 @@ function Invoke-OPAARCH4Batch {
             # but must remain identical throughout this verification.
             $verificationProcess=[pscustomobject]@{MoveProcessId=$proc.Id;MoveProcessStartUtcTicks=$proc.StartUtcTicks}
             Assert-OPAARCH7bOutlookIdentity -Pending $verificationProcess -Outlook (Get-OPAARCH4OutlookProcess)
-            $completed=Complete-OPAARCH7cInterruptedBatch -Transaction $tx -State $state -Verification $result -SourceStoreId $storeId -ProfileName ([string]$Discovery.Profile) -ConfirmDevLongArchive:$ConfirmDevLongArchive
+            $completed=Complete-OPAARCH7cInterruptedBatch -Transaction $tx -State $state -Verification $result -SourceStoreId $storeId -ProfileName ([string]$Discovery.Profile) -ConfirmDevLongArchive:$ConfirmDevLongArchive -ARCH8eMetrics $arch8eMetrics
             Assert-OPAARCH7bOutlookIdentity -Pending $verificationProcess -Outlook (Get-OPAARCH4OutlookProcess)
             $proof='OutlookPID='+$proc.Id+'; OutlookStartTicks='+$proc.StartUtcTicks+'; VerifyWorkerPID='+$worker.Id+'; VerifyWorkerStartTicks='+$worker.StartUtcTicks
             $steps=@(Read-OPAARCH4StepRecords -Path (Get-OPAStepJournalPath -Transaction $tx))

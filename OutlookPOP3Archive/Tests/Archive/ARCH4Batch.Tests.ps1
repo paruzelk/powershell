@@ -2032,3 +2032,101 @@ Describe 'ARCH8e1 aggregate diagnostic timing' {
         $r.PSObject.Properties.Name | Should -Not -Contain 'Body'
     }
 }
+
+Describe 'ARCH8e2 source table and index readback' {
+    BeforeAll {
+        function New-ARCH8e2FakeTableFolder {
+            param([AllowEmptyCollection()][string[]]$Ids,[int]$Count=-1,[switch]$BadArray)
+            if($Count -lt 0){$Count=$Ids.Count}
+            $columns=[pscustomobject]@{Count=4}
+            $columns | Add-Member ScriptMethod RemoveAll {$this.Count=0}
+            $columns | Add-Member ScriptMethod Add {param($name) $this.Count=1;[pscustomobject]@{Name=$name}}
+            $table=[pscustomobject]@{Ids=$Ids;Cursor=0;Columns=$columns;BadArray=[bool]$BadArray}
+            $table | Add-Member ScriptProperty EndOfTable {$this.Cursor -ge $this.Ids.Count}
+            $table | Add-Member ScriptMethod GetRowCount {$this.Ids.Count}
+            $table | Add-Member ScriptMethod GetArray {
+                param([int]$take)
+                if($this.BadArray){return ,@('bad')}
+                $n=[Math]::Min($take,$this.Ids.Count-$this.Cursor)
+                $arr=[Array]::CreateInstance([object],[int[]]@($n,1))
+                for($i=0;$i -lt $n;$i++){$arr.SetValue($this.Ids[$this.Cursor+$i],$i,0)}
+                $this.Cursor += $n
+                return ,$arr
+            }
+            $items=[pscustomobject]@{Count=$Count;Ids=$Ids;Calls=0}
+            $items | Add-Member ScriptMethod Item {param($i) $this.Calls++;[pscustomobject]@{EntryID=$this.Ids[$i-1]}}
+            $folder=[pscustomobject]@{FolderPath='\\Fake POP3\Inbox';Items=$items;Table=$table}
+            $folder | Add-Member ScriptMethod GetTable {param($filter,$kind) if($filter -ne '' -or $kind -ne 0){throw 'unexpected scope'}; $this.Table}
+            return $folder
+        }
+        function New-ARCH8e2ExpectedIds {
+            $ids=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            [void]$ids.Add('A001');[void]$ids.Add('A600');[void]$ids.Add('ABSENT')
+            return ,$ids
+        }
+    }
+    It 'reads multiple blocks and retains only matching original identities' {
+        $ids=@(1..600 | ForEach-Object {'A{0:D3}' -f $_})
+        $f=New-ARCH8e2FakeTableFolder -Ids $ids
+        $r=Get-OPAARCH8e2SourceTable -Folder $f -Items $f.Items -ExpectedCount 600 -ExpectedSourceIds (New-ARCH8e2ExpectedIds)
+        $r.Count | Should -Be 600
+        $r.Blocks | Should -Be 2
+        $r.Ids.Count | Should -Be 2
+        $r.Ids.Contains('a001') | Should -BeTrue
+        $r.Ids.Contains('A600') | Should -BeTrue
+        $r.Ids.Contains('ABSENT') | Should -BeFalse
+        $f.Items.Calls | Should -Be 0
+    }
+    It 'accepts an actually empty folder without requesting a zero-length array' {
+        $f=New-ARCH8e2FakeTableFolder -Ids @()
+        $r=Get-OPAARCH8e2SourceTable -Folder $f -Items $f.Items -ExpectedCount 0 -ExpectedSourceIds (New-ARCH8e2ExpectedIds)
+        $r.Count | Should -Be 0
+        $r.Blocks | Should -Be 0
+    }
+    It 'rejects unequal collection and table counts' {
+        $f=New-ARCH8e2FakeTableFolder -Ids @('A001') -Count 2
+        {Get-OPAARCH8e2SourceTable -Folder $f -Items $f.Items -ExpectedCount 2 -ExpectedSourceIds (New-ARCH8e2ExpectedIds)} | Should -Throw '*count mismatch*'
+    }
+    It 'rejects duplicate identities and blank EntryID' {
+        foreach($bad in @('a001','')){
+            $f=New-ARCH8e2FakeTableFolder -Ids @('A001',$bad)
+            {Get-OPAARCH8e2SourceTable -Folder $f -Items $f.Items -ExpectedCount 2 -ExpectedSourceIds (New-ARCH8e2ExpectedIds)} | Should -Throw '*missing or duplicate*'
+        }
+    }
+    It 'rejects malformed arrays rather than accepting absence' {
+        $f=New-ARCH8e2FakeTableFolder -Ids @('A001') -BadArray
+        {Get-OPAARCH8e2SourceTable -Folder $f -Items $f.Items -ExpectedCount 1 -ExpectedSourceIds (New-ARCH8e2ExpectedIds)} | Should -Throw '*invalid source table array*'
+    }
+    It 'falls back to original item scan and still detects the source identity' {
+        $f=New-ARCH8e2FakeTableFolder -Ids @('A001','A002') -BadArray
+        $m=New-OPAARCH8eMetrics
+        $expected=[pscustomobject]@{SourceEntryId='A001';ArchiveEntryId='B001';SourceFolderPath=$f.FolderPath;ArchivePst='';TargetFolderPath='';SourceSemanticWitness=$null}
+        $r=Test-OPAArchiveMoves -Namespace ([pscustomobject]@{Fake=$true}) -SourceFolder $f -ExpectedMoved 1 -ExpectedMoves @($expected) -BoundedSourceIdMemory -RequireSourceAbsentAcrossFolders -UseARCH8e2SourceTable -ARCH8eMetrics $m
+        $r.MissingEntryIds | Should -Contain 'STILL_IN_SOURCE:A001'
+        $r.Verified | Should -BeFalse
+        $m.SourceTableFallbackFolders | Should -Be 1
+        $m.SourceLegacyItemsVisited | Should -Be 2
+        $f.Items.Calls | Should -Be 2
+    }
+    It 'preserves source presence across folders through the fast path' {
+        $f=New-ARCH8e2FakeTableFolder -Ids @('A002')
+        $g=New-ARCH8e2FakeTableFolder -Ids @('A001')
+        $g.FolderPath='\\Fake POP3\Other'
+        $m=New-OPAARCH8eMetrics
+        $expected=[pscustomobject]@{SourceEntryId='A001';ArchiveEntryId='B001';SourceFolderPath=$f.FolderPath;ArchivePst='';TargetFolderPath='';SourceSemanticWitness=$null}
+        $r=Test-OPAArchiveMoves -Namespace ([pscustomobject]@{Fake=$true}) -SourceFolder @($f,$g) -ExpectedMoved 1 -ExpectedMoves @($expected) -BoundedSourceIdMemory -RequireSourceAbsentAcrossFolders -UseARCH8e2SourceTable -ARCH8eMetrics $m
+        $r.MissingEntryIds | Should -Contain 'STILL_IN_SOURCE:A001'
+        $m.SourceTableFolders | Should -Be 2
+        $m.SourceTableRowsVisited | Should -Be 2
+        $m.SourceLegacyItemsVisited | Should -Be 0
+    }
+    It 'preserves case-insensitive first match for fresh index lookups' {
+        $a=[pscustomobject]@{SourceEntryId='AB12';ArchiveEntryId='first'}
+        $b=[pscustomobject]@{SourceEntryId='ab12';ArchiveEntryId='second'}
+        $c=[pscustomobject]@{SourceEntryId='CD34';ArchiveEntryId='other'}
+        $lookup=Get-OPAARCH8e2IndexLookup -Index ([pscustomobject]@{Entries=@($a,$b,$c)})
+        $lookup.Count | Should -Be 2
+        $lookup['ab12'].ArchiveEntryId | Should -BeExactly 'first'
+        $lookup.ContainsKey('unknown') | Should -BeFalse
+    }
+}

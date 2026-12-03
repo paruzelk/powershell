@@ -248,6 +248,59 @@ function Test-OPAArchiveItemFingerprint {
     return $true
 }
 
+# ARCH8e2: read only the visible EntryID table, in bounded COM array blocks.
+# A count mismatch, invalid/duplicate row, unexpected shape or provider failure
+# is NOT evidence of absence. The caller discards the whole partial observation
+# and uses the original Items traversal. Table and Items are not atomic snapshots.
+function Get-OPAARCH8e2SourceTable {
+    [CmdletBinding()]
+    param([object]$Folder,[object]$Items,[int]$ExpectedCount,
+          [System.Collections.Generic.HashSet[string]]$ExpectedSourceIds)
+    $table=$null;$columns=$null;$column=$null
+    $seen=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $matched=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $visited=0;$blocks=0
+    try{
+        # olUserItems=0, no filter. Do not inspect associated/hidden items.
+        $table=$Folder.GetTable('',0)
+        if($null -eq $table){throw 'ARCH8e2 source table unavailable.'}
+        $columns=$table.Columns
+        [void]$columns.RemoveAll()
+        $column=$columns.Add('EntryID')
+        if([int]$columns.Count -ne 1 -or [string]$column.Name -ine 'EntryID'){throw 'ARCH8e2 unexpected source table columns.'}
+        if([int]$Items.Count -ne $ExpectedCount -or [int]$table.GetRowCount() -ne $ExpectedCount){throw 'ARCH8e2 source table count mismatch.'}
+        while(-not [bool]$table.EndOfTable){
+            $remaining=$ExpectedCount-$visited
+            if($remaining -le 0){throw 'ARCH8e2 source table returned excess rows.'}
+            $requested=[Math]::Min(512,$remaining)
+            $block=$table.GetArray($requested)
+            if($block -isnot [Array] -or $block.Rank -ne 2 -or $block.GetLength(1) -ne 1 -or
+               $block.GetLength(0) -lt 1 -or $block.GetLength(0) -gt $requested){
+                throw 'ARCH8e2 invalid source table array.'
+            }
+            $blocks++
+            $col=$block.GetLowerBound(1)
+            for($row=$block.GetLowerBound(0);$row -le $block.GetUpperBound(0);$row++){
+                $value=$block.GetValue($row,$col)
+                if($value -isnot [string] -or [string]::IsNullOrWhiteSpace($value) -or -not $seen.Add($value)){
+                    throw 'ARCH8e2 missing or duplicate source table EntryID.'
+                }
+                if($ExpectedSourceIds.Contains($value)){[void]$matched.Add($value)}
+                $visited++
+            }
+        }
+        if($visited -ne $ExpectedCount -or $seen.Count -ne $ExpectedCount -or
+           [int]$Items.Count -ne $ExpectedCount -or [int]$table.GetRowCount() -ne $ExpectedCount){
+            throw 'ARCH8e2 incomplete or changed source table.'
+        }
+        return [pscustomobject]@{Ids=$matched;Count=$visited;Blocks=$blocks}
+    }finally{
+        Release-OPAComObject -Object $column
+        Release-OPAComObject -Object $columns
+        Release-OPAComObject -Object $table
+    }
+}
+
 function Test-OPAArchiveMoves {
     [CmdletBinding()]
     param(
@@ -263,6 +316,7 @@ function Test-OPAArchiveMoves {
         [switch]$BoundedSourceIdMemory,
         [switch]$AllowDirectItemHold,
         [System.Collections.IDictionary]$ARCH8eMetrics,
+        [switch]$UseARCH8e2SourceTable,
         # Kept as optional legacy parameters; FIX9 callers must pass ExpectedMoves.
         [string[]]$ExpectedEntryIds=@(),
         [string[]]$ExpectedArchiveEntryIds=@(),
@@ -299,7 +353,8 @@ function Test-OPAArchiveMoves {
     }
 
     # Keep only IDs relevant to the sealed batch when explicitly requested.
-    # Still enumerate every item in every observed folder; no negative lookup shortcut.
+    # Still enumerate every identity in every observed folder; no negative lookup shortcut.
+    # Explicit long DEV can use the read-only Table path with original fallback.
     # Observe the source folders, rather than deriving remaining count as
     # 'SourceItemsBefore - ExpectedMoved'. One source folder is traversed once.
     $arch8eVerifyTick=[Diagnostics.Stopwatch]::GetTimestamp()
@@ -314,12 +369,41 @@ function Test-OPAArchiveMoves {
         try {
             $items = $sf.Items
             $count = [int]$items.Count
+            if($UseARCH8e2SourceTable -and $BoundedSourceIdMemory){
+                $tableObservation=$null
+                try{
+                    $tableObservation=Get-OPAARCH8e2SourceTable -Folder $sf -Items $items -ExpectedCount $count -ExpectedSourceIds $seenSource
+                }catch{
+                    if($null -ne $ARCH8eMetrics){$ARCH8eMetrics.SourceTableFallbackFolders++}
+                    Write-Verbose ('ARCH8e2 source table fallback: '+$_.Exception.GetType().Name)
+                }
+                if($null -ne $tableObservation){
+                    $sourceIdsByFolder[$path]=$tableObservation.Ids
+                    $observedSource += $tableObservation.Count
+                    if($null -ne $ARCH8eMetrics){
+                        $ARCH8eMetrics.SourceTableFolders++
+                        $ARCH8eMetrics.SourceTableBlocks += $tableObservation.Blocks
+                        $ARCH8eMetrics.SourceTableRowsVisited += $tableObservation.Count
+                        $ARCH8eMetrics.SourceItemsVisited += $tableObservation.Count
+                    }
+                    continue
+                }
+                # Reacquire the collection/count after a failed or stale table.
+                # Never merge partial Table matches with the original scan.
+                Release-OPAComObject -Object $items
+                $items=$null
+                $items=$sf.Items
+                $count=[int]$items.Count
+            }
             $observedSource += $count
             for ($i = 1; $i -le $count; $i++) {
                 $probe = $null
                 try {
                     $probe = $items.Item($i)
-                    if($null -ne $ARCH8eMetrics){$ARCH8eMetrics.SourceItemsVisited++}
+                    if($null -ne $ARCH8eMetrics){
+                        $ARCH8eMetrics.SourceItemsVisited++
+                        if($ARCH8eMetrics.Contains('SourceLegacyItemsVisited')){$ARCH8eMetrics.SourceLegacyItemsVisited++}
+                    }
                     if ($null -ne $probe -and $probe.EntryID) {
                         $probeId=[string]$probe.EntryID
                         if(-not $BoundedSourceIdMemory -or $seenSource.Contains($probeId)){[void]$ids.Add($probeId)}

@@ -159,14 +159,14 @@ function Get-OPAARCH7cInterruptedReview {
 }
 function Complete-OPAARCH7cInterruptedBatch {
     [CmdletBinding()]
-    param([object]$Transaction,[object]$State,[object]$Verification,[string]$SourceStoreId,[string]$ProfileName,[switch]$ConfirmDevLongArchive)
+    param([object]$Transaction,[object]$State,[object]$Verification,[string]$SourceStoreId,[string]$ProfileName,[switch]$ConfirmDevLongArchive,[System.Collections.IDictionary]$ARCH8eMetrics)
     $steps=@(Read-OPAARCH4StepRecords -Path (Get-OPAStepJournalPath -Transaction $Transaction))
     $review=Get-OPAARCH7cInterruptedReview -Transaction $Transaction -State $State -Steps $steps -ConfirmDevLongArchive:$ConfirmDevLongArchive
     # Restore only durable, pre-claim skipped rows; unprocessed is not deferred.
     $Transaction.State.SkippedItems=@($review.DeferredRows)
     $Transaction.State.SkippedEntryIds=@($review.DeferredRows | ForEach-Object {[string]$_.EntryId})
     $Transaction.State.Skipped=$review.Deferred
-    $result=Complete-OPAARCH4VerifiedBatch -Transaction $Transaction -State $State -Verification $Verification -SourceStoreId $SourceStoreId -AllowItemHold:$ConfirmDevLongArchive
+    $result=Complete-OPAARCH4VerifiedBatch -Transaction $Transaction -State $State -Verification $Verification -SourceStoreId $SourceStoreId -AllowItemHold:$ConfirmDevLongArchive -ARCH8eMetrics $ARCH8eMetrics
     Sync-OPAStepJournalStreams
     Close-OPAStepJournalStreams
     $completedState=Get-OPAARCH4ReturnedFromDisk -Transaction $Transaction -SourceStoreId $SourceStoreId -AllowIndeterminateItem:$ConfirmDevLongArchive

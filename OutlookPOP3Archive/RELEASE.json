@@ -12,6 +12,7 @@
     "AutoWorkerEnabled": false
   },
   "Highlights": [
+    "ARCH8e2 DEV: bounded EntryID Table source verification with original fallback, dictionary for full duplicate-index readback, local baseline documented; 5030 expected tests.",
     "ARCH8e1 DEV: aggregate worker timings and durable project handoff; 5022 expected tests; no optimization or production deployment yet.",
     "ARCH8c8 DEV: continuous run decision, recovery of zero-plan interrupted selection, transient backoff; 5019 expected tests.",
     "ARCH8c7 DEV: bounded retry of temporary pre-Move folder and COM read deferrals; 5014 expected tests.",
@@ -143,7 +144,7 @@
     "BW4k7v2aRealOutlookProviderBehaviorVerified": false,
     "BW4k7v2aProductionWorkerEnabled": false,
     "ExpectedTestContainers": 168,
-    "ExpectedPesterTests": 5022,
+    "ExpectedPesterTests": 5030,
     "ControlledJournalResolutionOptIn": true,
     "BoundedWorkerCanaryDevOptIn": true,
     "BoundedWorkerCanaryReadOnly": true,
