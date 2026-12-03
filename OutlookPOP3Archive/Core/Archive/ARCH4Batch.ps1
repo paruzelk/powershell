@@ -292,7 +292,7 @@ function Complete-OPAARCH4VerifiedBatch {
     $useBatchIndex=([bool]$AllowItemHold)
     if($useBatchIndex -and ($rows.Count -gt 0 -or $held.Count -gt 0)){
         $indexTick=[Diagnostics.Stopwatch]::GetTimestamp()
-        $idx=Import-OPADuplicateIndex -ArchivePst $State.Rows[0].ArchivePst
+        $idx=Import-OPAARCH8e4bDuplicateIndex -ArchivePst $State.Rows[0].ArchivePst -ARCH8eMetrics $ARCH8eMetrics
         $writeLookup=Get-OPAARCH8e2IndexLookup -Index $idx
         $appendBuffer=[System.Collections.Generic.List[object]]::new()
         if($null -ne $ARCH8eMetrics){$ARCH8eMetrics.CommitIndexPrepareTicks=[Diagnostics.Stopwatch]::GetTimestamp()-$indexTick}
@@ -342,11 +342,14 @@ function Complete-OPAARCH4VerifiedBatch {
         if($null -ne $ARCH8eMetrics){$ARCH8eMetrics.CommitIndexAppendTicks=[Diagnostics.Stopwatch]::GetTimestamp()-$indexTick}
         Close-OPADuplicateJournalStreams
         $arch8eIndexTick=[Diagnostics.Stopwatch]::GetTimestamp()
-        $readback=Import-OPADuplicateIndex -ArchivePst $rows[0].ArchivePst
+        if($useBatchIndex){
+            $readback=Import-OPAARCH8e4bDuplicateIndex -ArchivePst $rows[0].ArchivePst -ARCH8eMetrics $ARCH8eMetrics
+        }else{$readback=Import-OPADuplicateIndex -ArchivePst $rows[0].ArchivePst}
         if($null -ne $ARCH8eMetrics){$ARCH8eMetrics.CommitIndexReadbackTicks=[Diagnostics.Stopwatch]::GetTimestamp()-$arch8eIndexTick}
         $arch8eIndexTick=[Diagnostics.Stopwatch]::GetTimestamp()
-        # Read back the FULL original on-disk index, as before. Build a
-        # transient dictionary once instead of scanning all entries per row.
+        # Independently read the original disk index. Long DEV validates
+        # the complete cached prefix by SHA256 and parses the actual suffix;
+        # original full import remains the fallback. Never use appended RAM.
         $readbackLookup=Get-OPAARCH8e2IndexLookup -Index $readback
         foreach($r in $rows){
             $e=$null
@@ -483,7 +486,7 @@ function Complete-OPAARCH6InterruptedBatch {
 function New-OPAARCH8eMetrics {
     [CmdletBinding()]
     param()
-    return [ordered]@{FolderDiscoveryTicks=0L;DeferredHistoryTicks=0L;IndexPreparationTicks=0L;SelectionTicks=0L;ItemOpenTicks=0L;DestinationResolveTicks=0L;SemanticWitnessTicks=0L;IntentWriteTicks=0L;MoveTicks=0L;ReceiptWriteTicks=0L;MoveLoopTicks=0L;SourceVerificationTicks=0L;ArchiveVerificationTicks=0L;VerificationTotalTicks=0L;CommitTicks=0L;MoveCalls=0;MoveReturns=0;SourceItemsVisited=0;SourceTableFolders=0;SourceTableFallbackFolders=0;SourceTableBlocks=0;SourceTableRowsVisited=0;SourceLegacyItemsVisited=0;CommitIndexReadbackTicks=0L;CommitIndexLookupTicks=0L;DeferredProofCacheHits=0;DeferredProofCacheMisses=0;DeferredProofCacheWrites=0;DeferredProofFingerprintTicks=0L;IndexImportTicks=0L;IndexSourceFilterTicks=0L;ClaimCheckpointWrites=0;ClaimJournalOnlyWrites=0;ClaimCheckpointSaveTicks=0L;CommitIndexPrepareTicks=0L;CommitIndexAppendTicks=0L;WorkerCpuMs=0.0;WorkerPeakWorkingSetBytes=0L;WorkerWorkingSetBytes=0L;OutlookCpuDeltaMs=0.0;OutlookWorkingSetStartBytes=0L;OutlookWorkingSetEndBytes=0L;OutlookResourceSampleValid=$false}
+    return [ordered]@{FolderDiscoveryTicks=0L;DeferredHistoryTicks=0L;IndexPreparationTicks=0L;SelectionTicks=0L;ItemOpenTicks=0L;DestinationResolveTicks=0L;SemanticWitnessTicks=0L;IntentWriteTicks=0L;MoveTicks=0L;ReceiptWriteTicks=0L;MoveLoopTicks=0L;SourceVerificationTicks=0L;ArchiveVerificationTicks=0L;VerificationTotalTicks=0L;CommitTicks=0L;MoveCalls=0;MoveReturns=0;SourceItemsVisited=0;SourceTableFolders=0;SourceTableFallbackFolders=0;SourceTableBlocks=0;SourceTableRowsVisited=0;SourceLegacyItemsVisited=0;CommitIndexReadbackTicks=0L;CommitIndexLookupTicks=0L;DeferredProofCacheHits=0;DeferredProofCacheMisses=0;DeferredProofCacheWrites=0;DeferredProofFingerprintTicks=0L;IndexImportTicks=0L;IndexSourceFilterTicks=0L;ClaimCheckpointWrites=0;ClaimJournalOnlyWrites=0;ClaimCheckpointSaveTicks=0L;CommitIndexPrepareTicks=0L;CommitIndexAppendTicks=0L;WorkerCpuMs=0.0;WorkerPeakWorkingSetBytes=0L;WorkerWorkingSetBytes=0L;OutlookCpuDeltaMs=0.0;OutlookWorkingSetStartBytes=0L;OutlookWorkingSetEndBytes=0L;OutlookResourceSampleValid=$false;IndexCacheHits=0;IndexCacheMisses=0;IndexCacheFallbacks=0;IndexCacheWrites=0;IndexCacheParsedRows=0L;IndexCacheHashedBytes=0L;IndexCacheReadTicks=0L;IndexCacheTailTicks=0L;IndexCacheHashTicks=0L;IndexCacheWriteTicks=0L}
 }
 function ConvertTo-OPAARCH8eMetrics {
     [CmdletBinding()]

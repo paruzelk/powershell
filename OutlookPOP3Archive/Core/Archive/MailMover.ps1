@@ -807,7 +807,9 @@ function Move-OPAItemsWithLimit {
             }
         }
         $arch8eImportTick=[Diagnostics.Stopwatch]::GetTimestamp()
-        $sharedIndex = Import-OPADuplicateIndex -ArchivePst ([string]$existingArchivePaths[0].Path)
+        if($ConfirmDevLongArchive -and $ARCH4Batch -and -not $Resume){
+            $sharedIndex=Import-OPAARCH8e4bDuplicateIndex -ArchivePst ([string]$existingArchivePaths[0].Path) -ARCH8eMetrics $ARCH8eMetrics
+        }else{$sharedIndex = Import-OPADuplicateIndex -ArchivePst ([string]$existingArchivePaths[0].Path)}
         if($null -ne $ARCH8eMetrics -and $ARCH8eMetrics.Contains('IndexImportTicks')){$ARCH8eMetrics.IndexImportTicks=[Diagnostics.Stopwatch]::GetTimestamp()-$arch8eImportTick}
         # Heal from the durable step journal before selecting candidates: any
         # move journaled but not yet index-flushed (crashed run) is re-added.

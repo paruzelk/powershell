@@ -2378,3 +2378,122 @@ Describe 'ARCH8e4 sparse claim checkpoints and bounded verified index append' {
         (Get-FileHash -LiteralPath $p).Hash | Should -BeExactly $hash
     }
 }
+
+Describe 'ARCH8e4b incremental projected index from authoritative disk journal' {
+    BeforeEach {
+        $global:OPADurabilityMode='Safe'
+        $script:e4bFixture=New-ARCH4Fixture
+        $script:e4bPst=$script:e4bFixture.Archive
+        $script:e4bJournal=Get-OPADuplicateIndexJournalPath -ArchivePst $script:e4bPst
+        $script:e4bCache=Join-Path ([IO.Path]::GetDirectoryName($script:e4bJournal)) 'DuplicateIndex.ARCH8e4b.cache.bin'
+        $script:e4bSource=$script:e4bFixture.Transaction.State.SourcePst
+        $script:e4bOther=Join-Path ([IO.Path]::GetDirectoryName($script:e4bSource)) 'other.pst'
+        $idx=Import-OPADuplicateIndex -ArchivePst $script:e4bPst
+        Add-OPADuplicateEntry -Index $idx -SourceEntryId S1 -ArchiveEntryId A1 -ArchivePst $script:e4bPst -SourcePst $script:e4bSource -TransactionId T1 -TargetFolderPath Inbox
+        Add-OPADuplicateEntry -Index $idx -SourceEntryId S2 -ArchiveEntryId A2 -ArchivePst $script:e4bPst -SourcePst $script:e4bOther -TransactionId T2 -TargetFolderPath Sent
+        Close-OPADuplicateJournalStreams
+        $script:e4bMetrics=New-OPAARCH8eMetrics
+    }
+    AfterEach {
+        Close-OPADuplicateJournalStreams
+        Close-OPAStepJournalStreams
+    }
+    It 'cold projection matches all six original fields and writes only a derived cache' {
+        $original=Import-OPADuplicateIndex -ArchivePst $script:e4bPst
+        $hash=(Get-FileHash -LiteralPath $script:e4bJournal).Hash
+        $p=Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst -ARCH8eMetrics $script:e4bMetrics
+        $p.ARCH8e4bProjection | Should -BeTrue
+        $p.Entries.Count | Should -Be 2
+        foreach($e in $original.Entries){
+            $v=Test-OPADuplicateEntry -Index $p -SourceEntryId $e.SourceEntryId
+            foreach($key in @('SourceEntryId','SourcePst','ArchiveEntryId','ArchivePst','TargetFolderPath','TransactionId')){[string]$v.$key | Should -BeExactly ([string]$e.$key)}
+        }
+        $script:e4bMetrics.IndexCacheMisses | Should -Be 1
+        $script:e4bMetrics.IndexCacheParsedRows | Should -Be 2
+        $script:e4bMetrics.IndexCacheWrites | Should -Be 1
+        (Get-FileHash -LiteralPath $script:e4bJournal).Hash | Should -BeExactly $hash
+        @(Get-OPAARCH8e3SourceIndexIds -Index $p -SourcePst $script:e4bSource) | Should -Be S1
+    }
+    It 'warm new import validates the prefix and parses zero old rows' {
+        [void](Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst)
+        Mock Read-OPAARCH8e4bIndexTail {throw 'unexpected history replay'}
+        $p=Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst -ARCH8eMetrics $script:e4bMetrics
+        $p.ARCH8e4bProjection | Should -BeTrue
+        $p.Entries.Count | Should -Be 2
+        $script:e4bMetrics.IndexCacheHits | Should -Be 1
+        $script:e4bMetrics.IndexCacheParsedRows | Should -Be 0
+        $script:e4bMetrics.IndexCacheHashedBytes | Should -Be ([IO.FileInfo]::new($script:e4bJournal).Length)
+        Should -Invoke Read-OPAARCH8e4bIndexTail -Exactly -Times 0
+    }
+    It 'parses only appended records and preserves case-insensitive last wins across sources' {
+        [void](Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst)
+        Append-OPADuplicateEntryLine -ArchivePst $script:e4bPst -Entry ([pscustomobject]@{SourceEntryId='s1';SourcePst=$script:e4bOther;ArchiveEntryId='A3';ArchivePst=$script:e4bPst;TargetFolderPath='New';TransactionId='T3'})
+        Close-OPADuplicateJournalStreams
+        $p=Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst -ARCH8eMetrics $script:e4bMetrics
+        $p.Entries.Count | Should -Be 2
+        (Test-OPADuplicateEntry -Index $p -SourceEntryId S1).ArchiveEntryId | Should -BeExactly A3
+        @(Get-OPAARCH8e3SourceIndexIds -Index $p -SourcePst $script:e4bSource).Count | Should -Be 0
+        $script:e4bMetrics.IndexCacheHits | Should -Be 1
+        $script:e4bMetrics.IndexCacheParsedRows | Should -Be 1
+        $script:e4bMetrics.IndexCacheWrites | Should -Be 1
+    }
+    It 'rejects same-length prefix edits regardless of timestamps' {
+        [void](Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst)
+        $time=[IO.File]::GetLastWriteTimeUtc($script:e4bJournal)
+        $raw=[IO.File]::ReadAllText($script:e4bJournal)
+        [IO.File]::WriteAllText($script:e4bJournal,$raw.Replace('"A1"','"Z1"'),[Text.UTF8Encoding]::new($false))
+        [IO.File]::SetLastWriteTimeUtc($script:e4bJournal,$time)
+        $p=Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst -ARCH8eMetrics $script:e4bMetrics
+        (Test-OPADuplicateEntry -Index $p -SourceEntryId S1).ArchiveEntryId | Should -BeExactly Z1
+        $script:e4bMetrics.IndexCacheHits | Should -Be 0
+        $script:e4bMetrics.IndexCacheParsedRows | Should -Be 2
+    }
+    It 'does not retain deleted rows after journal truncation' {
+        [void](Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst)
+        $first=[IO.File]::ReadAllLines($script:e4bJournal)[0]
+        [IO.File]::WriteAllText($script:e4bJournal,$first+[Environment]::NewLine,[Text.UTF8Encoding]::new($false))
+        $p=Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst -ARCH8eMetrics $script:e4bMetrics
+        $p.Entries.Count | Should -Be 1
+        Test-OPADuplicateEntry -Index $p -SourceEntryId S2 | Should -BeNullOrEmpty
+        $script:e4bMetrics.IndexCacheHits | Should -Be 0
+    }
+    It 'rebuilds a damaged cache from original bytes' {
+        [void](Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst)
+        $b=[IO.File]::ReadAllBytes($script:e4bCache);$b[10]=$b[10] -bxor 1
+        [IO.File]::WriteAllBytes($script:e4bCache,$b)
+        $p=Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst -ARCH8eMetrics $script:e4bMetrics
+        $p.Entries.Count | Should -Be 2
+        $script:e4bMetrics.IndexCacheHits | Should -Be 0
+        $script:e4bMetrics.IndexCacheWrites | Should -Be 1
+    }
+    It 'falls back on a malformed last line and does not mask later middle corruption' {
+        [void](Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst)
+        $hash=(Get-FileHash -LiteralPath $script:e4bCache).Hash
+        [IO.File]::AppendAllText($script:e4bJournal,'{broken'+[Environment]::NewLine,[Text.UTF8Encoding]::new($false))
+        $p=Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst -ARCH8eMetrics $script:e4bMetrics
+        $p.Entries.Count | Should -Be 2
+        $script:e4bMetrics.IndexCacheFallbacks | Should -Be 1
+        (Get-FileHash -LiteralPath $script:e4bCache).Hash | Should -BeExactly $hash
+        [IO.File]::AppendAllText($script:e4bJournal,'{}'+[Environment]::NewLine,[Text.UTF8Encoding]::new($false))
+        {Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst} | Should -Throw '*corrupted at line*'
+    }
+    It 'retains original legacy-base merge and never consults the cache instead of it' {
+        [void](Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst)
+        $legacy=Get-OPADuplicateIndexPath -ArchivePst $script:e4bPst
+        [IO.File]::WriteAllText($legacy,'{"SchemaVersion":"1.2","Entries":[{"SourceEntryId":"BASE","ArchiveEntryId":"OLD"}]}',[Text.UTF8Encoding]::new($false))
+        $p=Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst -ARCH8eMetrics $script:e4bMetrics
+        $p.Entries.Count | Should -Be 3
+        (Test-OPADuplicateEntry -Index $p -SourceEntryId BASE).ArchiveEntryId | Should -BeExactly OLD
+        $script:e4bMetrics.IndexCacheFallbacks | Should -Be 1
+        $script:e4bMetrics.IndexCacheHits | Should -Be 0
+    }
+    It 'never uses a cache as evidence when the authoritative index is absent' {
+        [void](Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst)
+        [IO.File]::Delete($script:e4bJournal)
+        $p=Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst -ARCH8eMetrics $script:e4bMetrics
+        @($p.Entries).Count | Should -Be 0
+        $script:e4bMetrics.IndexCacheHits | Should -Be 0
+        $script:e4bMetrics.IndexCacheFallbacks | Should -Be 1
+        Test-Path -LiteralPath $script:e4bJournal | Should -BeFalse
+    }
+}
