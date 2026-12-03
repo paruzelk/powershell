@@ -155,14 +155,23 @@ Describe 'ARCH8a1 completed long recovery deferred proof readback' {
             [pscustomobject]@{Step='ARCH4 Move Returned';EntryId=$item.EntryId}
         })
         $script:aProofSteps+=@([pscustomobject]@{Step='ARCH4 Awaiting Restart'},[pscustomobject]@{Step='ARCH4 Batch Verified'},[pscustomobject]@{Step='ARCH7c Recovery Verified';Message='Verified=500; Deferred=0; Unprocessed=0; MoveInvocations=0'})
-        Mock Get-OPAARCH4ReturnedFromDisk {$script:aProofState}
-        Mock Read-OPAARCH4StepRecords {$script:aProofSteps}
+        # Match the actual ARCH8e4 contract: only IncludeSteps attaches the
+        # exact current replay rows. Build a fresh result on each invocation
+        # because individual tests replace the step array and modify counts.
+        Mock Get-OPAARCH4ReturnedFromDisk {
+            $copy=$script:aProofState.PSObject.Copy()
+            if($IncludeSteps){$copy | Add-Member -NotePropertyName DiskSteps -NotePropertyValue @($script:aProofSteps)}
+            $copy
+        }
+        Mock Read-OPAARCH4StepRecords {throw 'unexpected separate replay in completed proof'}
         Mock Get-OPAArchiveTransaction {$script:aProofTx}
         Mock Get-OPAARCH6HistoricalThreatIds {}
     }
     It 'revalidates the exact 500 returned and reconciled case through real Save-OPAARCH6DeferredEvidence twice' {
         (Save-OPAARCH6DeferredEvidence -Transaction $script:aProofTx -SourceStoreId 'fake' -ProfileName Outlook) | Should -Be 0
         (Save-OPAARCH6DeferredEvidence -Transaction $script:aProofTx -SourceStoreId 'fake' -ProfileName Outlook) | Should -Be 0
+        Should -Invoke Get-OPAARCH4ReturnedFromDisk -Exactly -Times 2 -ParameterFilter {$IncludeSteps}
+        Should -Invoke Read-OPAARCH4StepRecords -Exactly -Times 0
         @(Get-ChildItem -LiteralPath $script:aProofDir -File).Count | Should -Be 0
     }
     It 'saves and reads back a real deferred ledger for a completed long mixed batch without widening writer consent' {
