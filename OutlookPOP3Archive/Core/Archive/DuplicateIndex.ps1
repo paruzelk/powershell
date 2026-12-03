@@ -282,6 +282,7 @@ function Save-OPAARCH8e4bIndexCache {
     param([string]$Path,[string]$JournalPath,[long]$Offset,[string]$Hash,[System.Collections.Generic.Dictionary[string,object]]$Map)
     $ms=$null;$writer=$null;$sha=$null;$fs=$null
     $tmp=$Path+'.tmp.'+[guid]::NewGuid().ToString('N')
+    $backup=$tmp+'.bak'
     try{
         if($Map.Count -gt 1000000 -or ([IO.File]::Exists($Path) -and ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) -ne 0)){return $false}
         $ms=[IO.MemoryStream]::new()
@@ -304,13 +305,29 @@ function Save-OPAARCH8e4bIndexCache {
         $fs=[IO.FileStream]::new($tmp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
         $fs.Write($bytes,0,$bytes.Length);$fs.Write($digest,0,$digest.Length)
         $fs.Flush($true);$fs.Dispose();$fs=$null
-        if([IO.File]::Exists($Path)){[IO.File]::Replace($tmp,$Path,$null)}
+        # Windows PowerShell 5.1 can coerce a null string backup argument
+        # to an empty path. Use the same unique backup pattern as ARCH8e3.
+        if([IO.File]::Exists($Path)){[IO.File]::Replace($tmp,$Path,$backup)}
         else{[IO.File]::Move($tmp,$Path)}
-        return $true
+        # Count success only after reopening the published bytes. No extra
+        # JSON parsing or rebuilding of the projection is needed.
+        $fs=[IO.FileStream]::new($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+        if($fs.Length -ne ([long]$bytes.Length+32)){return $false}
+        $actual=Get-OPAARCH8e4bIndexPrefixHash -Stream $fs -Length $bytes.Length
+        if($actual -cne [BitConverter]::ToString($digest).Replace('-','')){return $false}
+        $tail=New-Object byte[] 32
+        $read=0
+        while($read -lt $tail.Length){
+            $n=$fs.Read($tail,$read,$tail.Length-$read)
+            if($n -le 0){return $false}
+            $read+=$n
+        }
+        return ([BitConverter]::ToString($tail) -ceq [BitConverter]::ToString($digest))
     }catch{return $false}
     finally{
         if($fs){$fs.Dispose()};if($writer){$writer.Dispose()};if($ms){$ms.Dispose()};if($sha){$sha.Dispose()}
-        if([IO.File]::Exists($tmp)){try{[IO.File]::Delete($tmp)}catch{}}
+        # Only these uniquely named derived cache files may be removed.
+        foreach($p in @($tmp,$backup)){try{if([IO.File]::Exists($p)){[IO.File]::Delete($p)}}catch{}}
     }
 }
 

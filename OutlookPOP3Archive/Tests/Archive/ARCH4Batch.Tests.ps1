@@ -2436,6 +2436,12 @@ Describe 'ARCH8e4b incremental projected index from authoritative disk journal' 
         $script:e4bMetrics.IndexCacheHits | Should -Be 1
         $script:e4bMetrics.IndexCacheParsedRows | Should -Be 1
         $script:e4bMetrics.IndexCacheWrites | Should -Be 1
+        $m=New-OPAARCH8eMetrics
+        $warm=Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst -ARCH8eMetrics $m
+        (Test-OPADuplicateEntry -Index $warm -SourceEntryId S1).ArchiveEntryId | Should -BeExactly A3
+        $m.IndexCacheHits | Should -Be 1
+        $m.IndexCacheParsedRows | Should -Be 0
+        @(Get-ChildItem -LiteralPath ([IO.Path]::GetDirectoryName($script:e4bCache)) -Filter 'DuplicateIndex.ARCH8e4b.cache.bin.tmp.*' -File).Count | Should -Be 0
     }
     It 'rejects same-length prefix edits regardless of timestamps' {
         [void](Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst)
@@ -2465,6 +2471,34 @@ Describe 'ARCH8e4b incremental projected index from authoritative disk journal' 
         $p.Entries.Count | Should -Be 2
         $script:e4bMetrics.IndexCacheHits | Should -Be 0
         $script:e4bMetrics.IndexCacheWrites | Should -Be 1
+        $m=New-OPAARCH8eMetrics
+        $warm=Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst -ARCH8eMetrics $m
+        $warm.Entries.Count | Should -Be 2
+        $m.IndexCacheHits | Should -Be 1
+        $m.IndexCacheParsedRows | Should -Be 0
+    }
+    It 'continues from original tail when cache replacement is locked and repairs it next time' {
+        [void](Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst)
+        Append-OPADuplicateEntryLine -ArchivePst $script:e4bPst -Entry ([pscustomobject]@{SourceEntryId='S3';SourcePst=$script:e4bSource;ArchiveEntryId='A3';ArchivePst=$script:e4bPst;TargetFolderPath='Inbox';TransactionId='T3'})
+        Close-OPADuplicateJournalStreams
+        $hash=(Get-FileHash -LiteralPath $script:e4bJournal).Hash
+        $lock=[IO.FileStream]::new($script:e4bCache,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+        try{
+            $p=Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst -ARCH8eMetrics $script:e4bMetrics
+            $p.Entries.Count | Should -Be 3
+            (Test-OPADuplicateEntry -Index $p -SourceEntryId S3).ArchiveEntryId | Should -BeExactly A3
+            $script:e4bMetrics.IndexCacheWrites | Should -Be 0
+        }finally{$lock.Dispose()}
+        $m=New-OPAARCH8eMetrics
+        $p=Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst -ARCH8eMetrics $m
+        $p.Entries.Count | Should -Be 3
+        $m.IndexCacheParsedRows | Should -Be 1
+        $m.IndexCacheWrites | Should -Be 1
+        $warm=New-OPAARCH8eMetrics
+        [void](Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst -ARCH8eMetrics $warm)
+        $warm.IndexCacheHits | Should -Be 1
+        $warm.IndexCacheParsedRows | Should -Be 0
+        (Get-FileHash -LiteralPath $script:e4bJournal).Hash | Should -BeExactly $hash
     }
     It 'falls back on a malformed last line and does not mask later middle corruption' {
         [void](Import-OPAARCH8e4bDuplicateIndex -ArchivePst $script:e4bPst)
