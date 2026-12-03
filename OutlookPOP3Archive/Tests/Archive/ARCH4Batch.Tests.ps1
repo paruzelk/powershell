@@ -2247,3 +2247,134 @@ Describe 'ARCH8e3 cached completed proof and linear source index preparation' {
         @(Get-OPAARCH8e3SourceIndexIds -Index $null -SourcePst $source).Count | Should -Be 0
     }
 }
+
+Describe 'ARCH8e4 sparse claim checkpoints and bounded verified index append' {
+    BeforeEach {
+        $global:OPADurabilityMode='Safe'
+        Mock Test-OPA265ARCH2bWitnessSchema {$true}
+    }
+    AfterEach {
+        Close-OPADuplicateJournalStreams
+        Close-OPAStepJournalStreams
+    }
+    It 'keeps every short claim checkpoint and at most ten long claim checkpoints in 500 positions' {
+        @(1..500 | Where-Object {Test-OPAARCH8e4ClaimCheckpoint -CandidateIndex $_}).Count | Should -Be 500
+        @(1..500 | Where-Object {Test-OPAARCH8e4ClaimCheckpoint -CandidateIndex $_ -LongArchive}).Count | Should -Be 10
+        Test-OPAARCH8e4ClaimCheckpoint -CandidateIndex 51 -LongArchive | Should -BeTrue
+        Test-OPAARCH8e4ClaimCheckpoint -CandidateIndex 50 -LongArchive | Should -BeFalse
+    }
+    It 'recovers durable returned prefix with a stale checkpoint and no provider replay' {
+        $f=New-ARCH4Fixture -Count 5 -Returned 3
+        $tx=$f.Transaction
+        Save-OPAArchiveTransaction -Transaction $tx -Status Running -Step 'ARCH4 Batch Started' -WriteCheckpoint
+        Save-OPAArchiveTransaction -Transaction $tx -Status Planned -Step Candidates
+        foreach($step in $f.Steps){
+            $p=@{Transaction=$tx;Status='Running';Step=$step.Step;EntryId=$step.EntryId;ArchivePst=$step.ArchivePst;SourceFolderPath=$step.SourceFolderPath;TargetFolderPath=$step.TargetFolderPath;ReceivedTime=[datetime]$step.ReceivedTime}
+            if($step.Step -ceq 'Move Started'){
+                $p.SemanticWitness=$step.SourceSemanticWitness
+                $p.WriteCheckpoint=($step.EntryId -ceq 'S1')
+            }else{$p.ArchiveEntryId=$step.ArchiveEntryId}
+            Save-OPAArchiveTransaction @p
+        }
+        foreach($e in $f.Events){
+            [void](Write-OPAOperationJournalEvent -Path (Get-OPAARCH4OperationPath -Transaction $tx) -TransactionId $tx.TransactionId -OperationId $e.OperationId -Sequence $e.Sequence -Phase Intent -SourceEntryId $e.SourceEntryId -SourceStoreId $e.SourceStoreId -SourceFolderPath $e.SourceFolderPath -TargetFolderPath $e.TargetFolderPath -ArchivePst $e.ArchivePst)
+        }
+        Close-OPAStepJournalStreams
+        $reopened=Get-OPAArchiveTransaction -SourcePst $tx.State.SourcePst -TransactionId $tx.TransactionId
+        $reopened.State.Executed | Should -Be 0
+        $state=Get-OPAARCH4ReturnedFromDisk -Transaction $reopened -SourceStoreId STORE -IncludeSteps
+        $state.Returned | Should -Be 3
+        $r=Complete-OPAARCH7cInterruptedBatch -Transaction $reopened -State $state -Verification (New-ARCH4Verification -Count 3) -SourceStoreId STORE -ProfileName Outlook -ConfirmDevLongArchive
+        $r.Verified | Should -Be 3
+        $r.Unprocessed | Should -Be 2
+        $r.MoveInvocations | Should -Be 0
+    }
+    It 'preserves unknown terminal Intent even when the checkpoint predates the claim' {
+        $f=New-ARCH4Fixture -Count 3 -Returned 2
+        $tx=$f.Transaction
+        Save-OPAArchiveTransaction -Transaction $tx -Status Running -Step 'ARCH4 Batch Started' -WriteCheckpoint
+        Save-OPAArchiveTransaction -Transaction $tx -Status Planned -Step Candidates
+        foreach($step in @($f.Steps | Select-Object -First 3)){
+            $p=@{Transaction=$tx;Status='Running';Step=$step.Step;EntryId=$step.EntryId;ArchivePst=$step.ArchivePst;SourceFolderPath=$step.SourceFolderPath;TargetFolderPath=$step.TargetFolderPath;ReceivedTime=[datetime]$step.ReceivedTime}
+            if($step.Step -ceq 'Move Started'){$p.SemanticWitness=$step.SourceSemanticWitness}
+            else{$p.ArchiveEntryId=$step.ArchiveEntryId}
+            Save-OPAArchiveTransaction @p
+        }
+        foreach($e in $f.Events){
+            [void](Write-OPAOperationJournalEvent -Path (Get-OPAARCH4OperationPath -Transaction $tx) -TransactionId $tx.TransactionId -OperationId $e.OperationId -Sequence $e.Sequence -Phase Intent -SourceEntryId $e.SourceEntryId -SourceStoreId $e.SourceStoreId -SourceFolderPath $e.SourceFolderPath -TargetFolderPath $e.TargetFolderPath -ArchivePst $e.ArchivePst)
+        }
+        Close-OPAStepJournalStreams
+        $reopened=Get-OPAArchiveTransaction -SourcePst $tx.State.SourcePst -TransactionId $tx.TransactionId
+        {Get-OPAARCH4ReturnedFromDisk -Transaction $reopened -SourceStoreId STORE} | Should -Throw
+        $state=Get-OPAARCH4ReturnedFromDisk -Transaction $reopened -SourceStoreId STORE -AllowIndeterminateItem -IncludeSteps
+        $state.Returned | Should -Be 1
+        $state.IndeterminateRows.Count | Should -Be 1
+        $review=Get-OPAARCH7cInterruptedReview -Transaction $reopened -State $state -Steps $state.DiskSteps -ConfirmDevLongArchive
+        $review.Indeterminate | Should -Be 1
+        $review.Unprocessed | Should -Be 1
+    }
+    It 'rejects a claim with missing Intent even after a sparse checkpoint' {
+        $f=New-ARCH4Fixture -Count 3 -Returned 2
+        Save-OPAArchiveTransaction -Transaction $f.Transaction -Status Running -Step 'ARCH4 Batch Started' -WriteCheckpoint
+        Save-OPAArchiveTransaction -Transaction $f.Transaction -Status Planned -Step Candidates
+        $step=$f.Steps[0]
+        Save-OPAArchiveTransaction -Transaction $f.Transaction -Status Running -Step 'Move Started' -EntryId $step.EntryId -ArchivePst $step.ArchivePst -SourceFolderPath $step.SourceFolderPath -TargetFolderPath $step.TargetFolderPath -SemanticWitness $step.SourceSemanticWitness -ReceivedTime ([datetime]$step.ReceivedTime)
+        Close-OPAStepJournalStreams
+        $tx=Get-OPAArchiveTransaction -SourcePst $f.Transaction.State.SourcePst -TransactionId $f.Transaction.TransactionId
+        {Get-OPAARCH4ReturnedFromDisk -Transaction $tx -SourceStoreId STORE -AllowIndeterminateItem} | Should -Throw '*Intent missing*'
+    }
+    It 'shares the same fully parsed steps with the returned state only when requested' {
+        $f=New-ARCH4Fixture -Count 3
+        Save-ARCH4Fixture -Fixture $f -Interrupted
+        $a=Get-OPAARCH4ReturnedFromDisk -Transaction $f.Transaction -SourceStoreId STORE
+        $a.PSObject.Properties.Name | Should -Not -Contain DiskSteps
+        $b=Get-OPAARCH4ReturnedFromDisk -Transaction $f.Transaction -SourceStoreId STORE -IncludeSteps
+        $b.Returned | Should -Be $a.Returned
+        $b.DiskSteps.Count | Should -Be 8
+        $b.DiskSteps[-1].Step | Should -BeExactly 'ARCH4 Move Returned'
+    }
+    It 'appends to a buffered index without copying historical entries per row and reloads original JSONL' {
+        $f=New-ARCH4Fixture
+        $idx=Import-OPADuplicateIndex -ArchivePst $f.Archive
+        Add-OPADuplicateEntry -Index $idx -SourceEntryId S0 -ArchiveEntryId A0 -ArchivePst $f.Archive
+        $lookup=Get-OPAARCH8e2IndexLookup -Index $idx
+        $buffer=[System.Collections.Generic.List[object]]::new()
+        $p=@{Index=$idx;ARCH8e4Lookup=$lookup;ARCH8e4AppendBuffer=$buffer;ArchivePst=$f.Archive}
+        Add-OPADuplicateEntry @p -SourceEntryId S1 -ArchiveEntryId A1
+        Add-OPADuplicateEntry @p -SourceEntryId S2 -ArchiveEntryId A2
+        Add-OPADuplicateEntry @p -SourceEntryId s1 -ArchiveEntryId A1
+        $idx.Entries.Count | Should -Be 1
+        $buffer.Count | Should -Be 2
+        $lookup.Count | Should -Be 3
+        Close-OPADuplicateJournalStreams
+        $loaded=Import-OPADuplicateIndex -ArchivePst $f.Archive
+        $loaded.Entries.Count | Should -Be 3
+        (Test-OPADuplicateEntry -Index $loaded -SourceEntryId S2).ArchiveEntryId | Should -BeExactly A2
+    }
+    It 'does not add a buffered entry after a failed durable append' {
+        $f=New-ARCH4Fixture
+        $idx=Import-OPADuplicateIndex -ArchivePst $f.Archive
+        $lookup=Get-OPAARCH8e2IndexLookup -Index $idx
+        $buffer=[System.Collections.Generic.List[object]]::new()
+        Mock Append-OPADuplicateEntryLine {throw 'simulated disk failure'}
+        {Add-OPADuplicateEntry -Index $idx -SourceEntryId S1 -ArchiveEntryId A1 -ArchivePst $f.Archive -ARCH8e4Lookup $lookup -ARCH8e4AppendBuffer $buffer} | Should -Throw '*simulated disk failure*'
+        $buffer.Count | Should -Be 0
+        $lookup.Count | Should -Be 0
+    }
+    It 'retains full idempotent disk readback with the long index commit path' {
+        $f=New-ARCH4Fixture -Count 3
+        Save-ARCH4Fixture -Fixture $f
+        $tx=$f.Transaction
+        $state=Get-OPAARCH4ReturnedFromDisk -Transaction $tx -SourceStoreId STORE
+        $m=New-OPAARCH8eMetrics
+        $v=New-ARCH4Verification -Count 3
+        $r=Complete-OPAARCH4VerifiedBatch -Transaction $tx -State $state -Verification $v -SourceStoreId STORE -AllowItemHold -ARCH8eMetrics $m
+        $r.Indexed | Should -Be 3
+        $p=Get-OPADuplicateIndexJournalPath -ArchivePst $f.Archive
+        $hash=(Get-FileHash -LiteralPath $p).Hash
+        $state=Get-OPAARCH4ReturnedFromDisk -Transaction $tx -SourceStoreId STORE
+        $r=Complete-OPAARCH4VerifiedBatch -Transaction $tx -State $state -Verification $v -SourceStoreId STORE -AllowItemHold -ARCH8eMetrics $m
+        $r.Indexed | Should -Be 3
+        (Get-FileHash -LiteralPath $p).Hash | Should -BeExactly $hash
+    }
+}

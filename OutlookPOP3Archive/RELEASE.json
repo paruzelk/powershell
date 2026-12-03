@@ -12,6 +12,7 @@
     "AutoWorkerEnabled": false
   },
   "Highlights": [
+    "ARCH8e4 DEV: sparse long claim checkpoints with original durable journals, buffered verified index append, reuse parsed steps, process resource metrics; 5046 expected tests.",
     "ARCH8e3 DEV: SHA256-bound completed Deferred/Held proof memos with full replay fallback, linear source index ID preparation, roadmap reprioritized; 5038 expected tests.",
     "ARCH8e2 DEV: bounded EntryID Table source verification with original fallback, dictionary for full duplicate-index readback, local baseline documented; 5030 expected tests.",
     "ARCH8e1 DEV: aggregate worker timings and durable project handoff; 5022 expected tests; no optimization or production deployment yet.",
@@ -145,7 +146,7 @@
     "BW4k7v2aRealOutlookProviderBehaviorVerified": false,
     "BW4k7v2aProductionWorkerEnabled": false,
     "ExpectedTestContainers": 168,
-    "ExpectedPesterTests": 5038,
+    "ExpectedPesterTests": 5046,
     "ControlledJournalResolutionOptIn": true,
     "BoundedWorkerCanaryDevOptIn": true,
     "BoundedWorkerCanaryReadOnly": true,

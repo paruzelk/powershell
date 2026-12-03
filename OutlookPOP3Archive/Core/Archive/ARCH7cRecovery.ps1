@@ -169,16 +169,16 @@ function Complete-OPAARCH7cInterruptedBatch {
     $result=Complete-OPAARCH4VerifiedBatch -Transaction $Transaction -State $State -Verification $Verification -SourceStoreId $SourceStoreId -AllowItemHold:$ConfirmDevLongArchive -ARCH8eMetrics $ARCH8eMetrics
     Sync-OPAStepJournalStreams
     Close-OPAStepJournalStreams
-    $completedState=Get-OPAARCH4ReturnedFromDisk -Transaction $Transaction -SourceStoreId $SourceStoreId -AllowIndeterminateItem:$ConfirmDevLongArchive
-    $completedSteps=@(Read-OPAARCH4StepRecords -Path (Get-OPAStepJournalPath -Transaction $Transaction))
+    $completedState=Get-OPAARCH4ReturnedFromDisk -Transaction $Transaction -SourceStoreId $SourceStoreId -AllowIndeterminateItem:$ConfirmDevLongArchive -IncludeSteps
+    $completedSteps=@($completedState.DiskSteps)
     $review=Get-OPAARCH7cInterruptedReview -Transaction $Transaction -State $completedState -Steps $completedSteps -ConfirmDevLongArchive:$ConfirmDevLongArchive
     if(-not $review.RecoveryMarkerPresent){
         Save-OPAArchiveTransaction -Transaction $Transaction -Status Completed -Step 'ARCH7c Recovery Verified' -Message $review.Proof -WriteCheckpoint
     }
     Sync-OPAStepJournalStreams
     Close-OPAStepJournalStreams
-    $final=Get-OPAARCH4ReturnedFromDisk -Transaction $Transaction -SourceStoreId $SourceStoreId -AllowIndeterminateItem:$ConfirmDevLongArchive
-    $steps=@(Read-OPAARCH4StepRecords -Path (Get-OPAStepJournalPath -Transaction $Transaction))
+    $final=Get-OPAARCH4ReturnedFromDisk -Transaction $Transaction -SourceStoreId $SourceStoreId -AllowIndeterminateItem:$ConfirmDevLongArchive -IncludeSteps
+    $steps=@($final.DiskSteps)
     $readback=Get-OPAARCH7cInterruptedReview -Transaction $Transaction -State $final -Steps $steps -ConfirmDevLongArchive:$ConfirmDevLongArchive
     if(-not $readback.RecoveryMarkerPresent -or $readback.Proof -cne $review.Proof -or $final.Reconciled -ne ($final.Returned-$readback.VerificationHeld)){throw 'ARCH7c recovery readback incomplete.'}
     $n=Save-OPAARCH6DeferredEvidence -Transaction $Transaction -SourceStoreId $SourceStoreId -ProfileName $ProfileName

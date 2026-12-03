@@ -18,8 +18,8 @@ function Get-OPAARCH6DeferredReason {
 function Get-OPAARCH6DeferredProof {
     param([object]$Transaction,[string]$SourceStoreId)
     if($Transaction.State.Status -cne 'Completed'){throw 'ARCH6f3a deferred proof requires completed checkpoint.'}
-    $state=Get-OPAARCH4ReturnedFromDisk -Transaction $Transaction -SourceStoreId $SourceStoreId -AllowIndeterminateItem
-    $steps=@(Read-OPAARCH4StepRecords -Path (Get-OPAStepJournalPath -Transaction $Transaction))
+    $state=Get-OPAARCH4ReturnedFromDisk -Transaction $Transaction -SourceStoreId $SourceStoreId -AllowIndeterminateItem -IncludeSteps
+    $steps=@($state.DiskSteps)
     if(@($steps | Where-Object {$_.Step -ceq 'ARCH7c Recovery Verified'}).Count -gt 0){
         # Completed proof readback is not permission to Move or Resume. Use the
         # persisted batch limit for validation, retaining the hard 500 ceiling

@@ -665,6 +665,16 @@ function Get-OPAARCH8e3SourceIndexIds {
     }
 }
 
+# ARCH8e4: the selected plan is already durably checkpointed; the
+# original paired per-item journals, not the checkpoint counter, prove Move.
+# Keep the first claim and one checkpoint each 50 candidate positions.
+# Never enable sparse checkpoints for the legacy or controlled short pilot.
+function Test-OPAARCH8e4ClaimCheckpoint {
+    [CmdletBinding()]
+    param([int]$CandidateIndex,[switch]$LongArchive)
+    return (-not $LongArchive -or $CandidateIndex -le 1 -or (($CandidateIndex-1)%50 -eq 0))
+}
+
 function Move-OPAItemsWithLimit {
     [CmdletBinding()]
     param(
@@ -1136,10 +1146,17 @@ function Move-OPAItemsWithLimit {
             $arch8eTick=[Diagnostics.Stopwatch]::GetTimestamp()
 
             # ARCH2a: claim before any possible Outlook provider mutation.
-            # The checkpoint plus explicit Flush(true) are the last durability
-            # boundary before calling COM. If any part fails, stop; never move.
+            # The sealed plan and flushed claim/Intent are mandatory for every
+            # Move. Only long fresh DEV may let the checkpoint counters lag.
+            # If any journal write fails, stop; never invoke the provider.
             $moveAttemptClaimed = $true
-            Save-OPAArchiveTransaction -Transaction $Transaction -Status 'Running' -Step 'Move Started' -Message ("Starting Move: {0}" -f [string]$candidate.Subject) -EntryId $candidate.EntryId -ArchivePst $dest.Path -TargetFolderPath $dest.Folder.FolderPath -SourceFolderPath $folderPath -ReceivedTime $dt -SemanticWitness $sourceSemanticWitness -WriteCheckpoint
+            $claimCheckpoint=Test-OPAARCH8e4ClaimCheckpoint -CandidateIndex $candidateIndex -LongArchive:($ConfirmDevLongArchive -and $ARCH4Batch -and -not $Resume)
+            $claimTick=[Diagnostics.Stopwatch]::GetTimestamp()
+            Save-OPAArchiveTransaction -Transaction $Transaction -Status 'Running' -Step 'Move Started' -Message ("Starting Move: {0}" -f [string]$candidate.Subject) -EntryId $candidate.EntryId -ArchivePst $dest.Path -TargetFolderPath $dest.Folder.FolderPath -SourceFolderPath $folderPath -ReceivedTime $dt -SemanticWitness $sourceSemanticWitness -WriteCheckpoint:$claimCheckpoint
+            if($null -ne $ARCH8eMetrics -and $ARCH8eMetrics.Contains('ClaimCheckpointWrites')){
+                if($claimCheckpoint){$ARCH8eMetrics.ClaimCheckpointWrites++;$ARCH8eMetrics.ClaimCheckpointSaveTicks += [Diagnostics.Stopwatch]::GetTimestamp()-$claimTick}
+                else{$ARCH8eMetrics.ClaimJournalOnlyWrites++}
+            }
             Sync-OPAStepJournalStreams
             if($ARCH4Batch){
                 [void](Write-OPAOperationJournalEvent -Path (Get-OPAARCH4OperationPath -Transaction $Transaction) -TransactionId $Transaction.TransactionId -OperationId ([string]$candidate.EntryId) -Sequence ([long]($executed+1)) -Phase Intent -SourceEntryId ([string]$candidate.EntryId) -SourceStoreId ([string]$source.StoreID) -SourceFolderPath $folderPath -TargetFolderPath ([string]$dest.Folder.FolderPath) -ArchivePst ([string]$dest.Path))

@@ -271,10 +271,19 @@ function Add-OPADuplicateEntry {
         [string]$SourcePst,
         [int]$OlderThanMonths,
         [string]$ArchiveCutoff,
-        [string]$ArchivePst
+        [string]$ArchivePst,
+        [System.Collections.Generic.Dictionary[string,object]]$ARCH8e4Lookup,
+        [AllowEmptyCollection()][System.Collections.Generic.List[object]]$ARCH8e4AppendBuffer
     )
 
-    $existing = Test-OPADuplicateEntry -Index $Index -SourceEntryId $SourceEntryId
+    # Long verified commit owns both objects. Legacy callers retain the
+    # original collection/update/enrichment path.
+    $batchAppend=($null -ne $ARCH8e4Lookup -and $null -ne $ARCH8e4AppendBuffer)
+    if(($null -ne $ARCH8e4Lookup) -ne ($null -ne $ARCH8e4AppendBuffer)){throw 'ARCH8e4 incomplete index append context.'}
+    $existing=$null
+    if($batchAppend){
+        if($ARCH8e4Lookup.ContainsKey($SourceEntryId)){$existing=$ARCH8e4Lookup[$SourceEntryId]}
+    }else{$existing = Test-OPADuplicateEntry -Index $Index -SourceEntryId $SourceEntryId}
     if ($existing) {
         # Enrich empty fields on the existing entry. This path is used when
         # recovery reconstructed a record without a destination EntryID and
@@ -318,9 +327,11 @@ function Add-OPADuplicateEntry {
         ArchivedAt       = (Get-Date).ToString('o')
     }
 
-    $entries = @($Index.Entries)
-    $entries += $entry
-    $Index.Entries = $entries
+    if(-not $batchAppend){
+        $entries = @($Index.Entries)
+        $entries += $entry
+        $Index.Entries = $entries
+    }
 
     if ($Index.PSObject.Properties.Name -contains 'SourceIdSet' -and $null -ne $Index.SourceIdSet) {
         [void]$Index.SourceIdSet.Add($SourceEntryId)
@@ -341,6 +352,12 @@ function Add-OPADuplicateEntry {
     }
     catch {
         throw ("Failed to append DuplicateIndex journal line for '{0}': {1}" -f $SourceEntryId, $_.Exception.Message)
+    }
+    if($batchAppend){
+        # Only after the original durable append succeeds. The caller
+        # materializes Index.Entries once, then reads back from disk.
+        $ARCH8e4Lookup.Add($SourceEntryId,$entry)
+        $ARCH8e4AppendBuffer.Add($entry)
     }
 }
 

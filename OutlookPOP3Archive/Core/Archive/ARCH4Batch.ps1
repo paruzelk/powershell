@@ -232,7 +232,7 @@ function Write-OPAARCH4Pending {
 }
 
 function Get-OPAARCH4ReturnedFromDisk {
-    param([Parameter(Mandatory=$true)][object]$Transaction,[Parameter(Mandatory=$true)][string]$SourceStoreId,[switch]$AllowIndeterminateItem)
+    param([Parameter(Mandatory=$true)][object]$Transaction,[Parameter(Mandatory=$true)][string]$SourceStoreId,[switch]$AllowIndeterminateItem,[switch]$IncludeSteps)
     # ReadAllBytes opens a new Windows handle; flush and close the original
     # append stream first, then re-open on the next append if necessary.
     Sync-OPAStepJournalStreams
@@ -244,7 +244,9 @@ function Get-OPAARCH4ReturnedFromDisk {
         if($journal.TrailingPartial){throw 'ARCH4 operation journal incomplete tail; no retry.'}
         $events=@($journal.Events)
     }
-    return (Get-OPAARCH4ReturnedState -Transaction $Transaction -Steps $steps -Events $events -SourceStoreId $SourceStoreId -AllowIndeterminateItem:$AllowIndeterminateItem)
+    $state=Get-OPAARCH4ReturnedState -Transaction $Transaction -Steps $steps -Events $events -SourceStoreId $SourceStoreId -AllowIndeterminateItem:$AllowIndeterminateItem
+    if($IncludeSteps){$state | Add-Member -NotePropertyName DiskSteps -NotePropertyValue $steps}
+    return $state
 }
 
 # In-memory lookup built only from a freshly imported index. No persistent
@@ -284,15 +286,33 @@ function Complete-OPAARCH4VerifiedBatch {
     }elseif($held.Count -gt 0){throw 'ARCH8a3 held batch requires explicit long recovery.'}
     $heldIds=@($held | ForEach-Object {[string]$_.SourceEntryId})
     $rows=@($State.Rows | Where-Object {$heldIds -inotcontains [string]$_.SourceEntryId});$source=[string]$Transaction.State.SourcePst
+    # All archive parts share the directory index. Reuse ONE fresh import
+    # for Held fences and normal conflict checks in explicit long recovery.
+    $idx=$null;$writeLookup=$null;$appendBuffer=$null
+    $useBatchIndex=([bool]$AllowItemHold)
+    if($useBatchIndex -and ($rows.Count -gt 0 -or $held.Count -gt 0)){
+        $indexTick=[Diagnostics.Stopwatch]::GetTimestamp()
+        $idx=Import-OPADuplicateIndex -ArchivePst $State.Rows[0].ArchivePst
+        $writeLookup=Get-OPAARCH8e2IndexLookup -Index $idx
+        $appendBuffer=[System.Collections.Generic.List[object]]::new()
+        if($null -ne $ARCH8eMetrics){$ARCH8eMetrics.CommitIndexPrepareTicks=[Diagnostics.Stopwatch]::GetTimestamp()-$indexTick}
+    }
     if($held.Count -gt 0){
-        $holdIndex=Import-OPADuplicateIndex -ArchivePst $State.Rows[0].ArchivePst
-        foreach($h in $held){if($null -ne (Test-OPADuplicateEntry -Index $holdIndex -SourceEntryId $h.SourceEntryId)){throw 'ARCH8a3 held identity already indexed; preserve pending.'}}
+        if($useBatchIndex){
+            foreach($h in $held){if($writeLookup.ContainsKey([string]$h.SourceEntryId)){throw 'ARCH8a3 held identity already indexed; preserve pending.'}}
+        }else{
+            $holdIndex=Import-OPADuplicateIndex -ArchivePst $State.Rows[0].ArchivePst
+            foreach($h in $held){if($null -ne (Test-OPADuplicateEntry -Index $holdIndex -SourceEntryId $h.SourceEntryId)){throw 'ARCH8a3 held identity already indexed; preserve pending.'}}
+        }
     }
     if($rows.Count -gt 0){
-        $idx=Import-OPADuplicateIndex -ArchivePst $rows[0].ArchivePst
+        if(-not $useBatchIndex){$idx=Import-OPADuplicateIndex -ArchivePst $rows[0].ArchivePst}
         # Validate all conflicts before appending any Reconciled or index row.
         foreach($r in $rows){
-            $e=Test-OPADuplicateEntry -Index $idx -SourceEntryId $r.SourceEntryId
+            $e=$null
+            if($useBatchIndex){
+                if($writeLookup.ContainsKey([string]$r.SourceEntryId)){$e=$writeLookup[[string]$r.SourceEntryId]}
+            }else{$e=Test-OPADuplicateEntry -Index $idx -SourceEntryId $r.SourceEntryId}
             if($null -ne $e -and ([string]$e.ArchiveEntryId -ine $r.ArchiveEntryId -or
                 [string]$e.ArchivePst -ine $r.ArchivePst -or [string]$e.TargetFolderPath -ine $r.TargetFolderPath -or
                 [string]$e.SourcePst -ine $source -or [string]$e.TransactionId -cne [string]$Transaction.TransactionId)){
@@ -305,12 +325,21 @@ function Complete-OPAARCH4VerifiedBatch {
         }
         $check=Get-OPAARCH4ReturnedFromDisk -Transaction $Transaction -SourceStoreId $SourceStoreId -AllowIndeterminateItem:$AllowItemHold
         if($check.Reconciled -ne $rows.Count){throw 'ARCH4 Reconciled readback incomplete.'}
+        $indexTick=[Diagnostics.Stopwatch]::GetTimestamp()
+        $appendOptions=@{}
+        if($useBatchIndex){$appendOptions=@{ARCH8e4Lookup=$writeLookup;ARCH8e4AppendBuffer=$appendBuffer}}
         foreach($r in $rows){
-            if($null -eq (Test-OPADuplicateEntry -Index $idx -SourceEntryId $r.SourceEntryId)){
-                Add-OPADuplicateEntry -Index $idx -SourceEntryId $r.SourceEntryId -ArchiveEntryId $r.ArchiveEntryId -ArchivePst $r.ArchivePst -SourceFolderPath $r.SourceFolderPath -TargetFolderPath $r.TargetFolderPath -ReceivedTime ([datetime]$r.ReceivedTime) -Subject $r.Subject -TransactionId $Transaction.TransactionId -TransactionLimit ([int]$Transaction.State.Limit) -ArchiveGrouping ([string]$Transaction.State.ArchiveGrouping) -SourcePst $source -OlderThanMonths ([int]$Transaction.State.OlderThanMonths) -ArchiveCutoff ([string]$Transaction.State.ArchiveCutoff)
+            $present=if($useBatchIndex){$writeLookup.ContainsKey([string]$r.SourceEntryId)}else{$null -ne (Test-OPADuplicateEntry -Index $idx -SourceEntryId $r.SourceEntryId)}
+            if(-not $present){
+                Add-OPADuplicateEntry @appendOptions -Index $idx -SourceEntryId $r.SourceEntryId -ArchiveEntryId $r.ArchiveEntryId -ArchivePst $r.ArchivePst -SourceFolderPath $r.SourceFolderPath -TargetFolderPath $r.TargetFolderPath -ReceivedTime ([datetime]$r.ReceivedTime) -Subject $r.Subject -TransactionId $Transaction.TransactionId -TransactionLimit ([int]$Transaction.State.Limit) -ArchiveGrouping ([string]$Transaction.State.ArchiveGrouping) -SourcePst $source -OlderThanMonths ([int]$Transaction.State.OlderThanMonths) -ArchiveCutoff ([string]$Transaction.State.ArchiveCutoff)
                 Sync-OPADuplicateJournalStreams
             }
         }
+        if($useBatchIndex -and $appendBuffer.Count -gt 0){
+            # Materialize once, rather than copy the historical array per row.
+            $idx.Entries=@($idx.Entries)+$appendBuffer.ToArray()
+        }
+        if($null -ne $ARCH8eMetrics){$ARCH8eMetrics.CommitIndexAppendTicks=[Diagnostics.Stopwatch]::GetTimestamp()-$indexTick}
         Close-OPADuplicateJournalStreams
         $arch8eIndexTick=[Diagnostics.Stopwatch]::GetTimestamp()
         $readback=Import-OPADuplicateIndex -ArchivePst $rows[0].ArchivePst
@@ -454,7 +483,7 @@ function Complete-OPAARCH6InterruptedBatch {
 function New-OPAARCH8eMetrics {
     [CmdletBinding()]
     param()
-    return [ordered]@{FolderDiscoveryTicks=0L;DeferredHistoryTicks=0L;IndexPreparationTicks=0L;SelectionTicks=0L;ItemOpenTicks=0L;DestinationResolveTicks=0L;SemanticWitnessTicks=0L;IntentWriteTicks=0L;MoveTicks=0L;ReceiptWriteTicks=0L;MoveLoopTicks=0L;SourceVerificationTicks=0L;ArchiveVerificationTicks=0L;VerificationTotalTicks=0L;CommitTicks=0L;MoveCalls=0;MoveReturns=0;SourceItemsVisited=0;SourceTableFolders=0;SourceTableFallbackFolders=0;SourceTableBlocks=0;SourceTableRowsVisited=0;SourceLegacyItemsVisited=0;CommitIndexReadbackTicks=0L;CommitIndexLookupTicks=0L;DeferredProofCacheHits=0;DeferredProofCacheMisses=0;DeferredProofCacheWrites=0;DeferredProofFingerprintTicks=0L;IndexImportTicks=0L;IndexSourceFilterTicks=0L}
+    return [ordered]@{FolderDiscoveryTicks=0L;DeferredHistoryTicks=0L;IndexPreparationTicks=0L;SelectionTicks=0L;ItemOpenTicks=0L;DestinationResolveTicks=0L;SemanticWitnessTicks=0L;IntentWriteTicks=0L;MoveTicks=0L;ReceiptWriteTicks=0L;MoveLoopTicks=0L;SourceVerificationTicks=0L;ArchiveVerificationTicks=0L;VerificationTotalTicks=0L;CommitTicks=0L;MoveCalls=0;MoveReturns=0;SourceItemsVisited=0;SourceTableFolders=0;SourceTableFallbackFolders=0;SourceTableBlocks=0;SourceTableRowsVisited=0;SourceLegacyItemsVisited=0;CommitIndexReadbackTicks=0L;CommitIndexLookupTicks=0L;DeferredProofCacheHits=0;DeferredProofCacheMisses=0;DeferredProofCacheWrites=0;DeferredProofFingerprintTicks=0L;IndexImportTicks=0L;IndexSourceFilterTicks=0L;ClaimCheckpointWrites=0;ClaimJournalOnlyWrites=0;ClaimCheckpointSaveTicks=0L;CommitIndexPrepareTicks=0L;CommitIndexAppendTicks=0L;WorkerCpuMs=0.0;WorkerPeakWorkingSetBytes=0L;WorkerWorkingSetBytes=0L;OutlookCpuDeltaMs=0.0;OutlookWorkingSetStartBytes=0L;OutlookWorkingSetEndBytes=0L;OutlookResourceSampleValid=$false}
 }
 function ConvertTo-OPAARCH8eMetrics {
     [CmdletBinding()]
@@ -498,6 +527,7 @@ function Invoke-OPAARCH4Batch {
     }
     $arch8eWorkerStart=[Diagnostics.Stopwatch]::GetTimestamp()
     $arch8eMetrics=$null;$arch8eCompleted=$false;$arch8eTransactionId=$TransactionId
+    $arch8eOutlookResource=$null
     if($ConfirmDevLongArchive){$arch8eMetrics=New-OPAARCH8eMetrics}
     $folders=@(Get-OPAPop3SourceFolders -StoreHandle $s.StoreHandle -IncludeEmptyFolders:($Mode -eq 'Resume' -or @($IncludeFolderPath | Where-Object {$_}).Count -gt 0) -IncludeRootForVerification:($Mode -eq 'Resume') -IncludeRootMail:$IncludeRootMail)
     if($folders.Count -eq 0){
@@ -526,6 +556,15 @@ function Invoke-OPAARCH4Batch {
     $lease=[IO.FileStream]::new((Join-Path $dir 'ARCH4.lease'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
     try {
         $proc=Get-OPAARCH4OutlookProcess
+        if($null -ne $arch8eMetrics){
+            try{
+                $sample=Get-Process -Id $proc.Id -ErrorAction Stop
+                if($sample.StartTime.ToUniversalTime().Ticks -eq $proc.StartUtcTicks){
+                    $arch8eOutlookResource=[pscustomobject]@{Id=$proc.Id;StartUtcTicks=$proc.StartUtcTicks;CpuMs=$sample.TotalProcessorTime.TotalMilliseconds}
+                    $arch8eMetrics.OutlookWorkingSetStartBytes=[long]$sample.WorkingSet64
+                }
+            }catch{}
+        }
         $worker=$null
         if($ConfirmLiveOutlookVerification){$worker=Get-OPAARCH7bWorkerIdentity}
         $global:OPADurabilityMode='Safe'
@@ -610,11 +649,11 @@ function Invoke-OPAARCH4Batch {
             Write-Host ('Размер партии: '+$tx.State.Limit+'; группировка: '+$tx.State.ArchiveGrouping+'; возраст: '+$tx.State.OlderThanMonths+' мес.; режим записи: Safe')
         }
         if($ConfirmLiveOutlookVerification -and ([int]$tx.State.Limit -lt 1 -or [int]$tx.State.Limit -gt $devLiveCap)){throw 'ARCH8a pending limit exceeds explicit live worker scope; preserve pending.'}
-        $state=Get-OPAARCH4ReturnedFromDisk -Transaction $tx -SourceStoreId $storeId -AllowIndeterminateItem:($ConfirmDevLongArchive -and $RecoverLiveInterrupted)
+        $state=Get-OPAARCH4ReturnedFromDisk -Transaction $tx -SourceStoreId $storeId -AllowIndeterminateItem:($ConfirmDevLongArchive -and $RecoverLiveInterrupted) -IncludeSteps:$RecoverLiveInterrupted
         if((@(Get-OPAARCH8a3StateHeldRows -State $state).Count -gt 0 -or @(Get-OPAARCH8c3UnknownRows -State $state).Count -gt 0) -and (-not $RecoverLiveInterrupted -or -not $ConfirmDevLongArchive)){throw 'ARCH8a3 explicit long recovery required.'}
         if($RecoverLiveInterrupted){
             if($p.PSObject.Properties.Name -notcontains 'DeferredPolicy' -or $p.DeferredPolicy -ne $true){throw 'ARCH7c requires original deferred-policy batch.'}
-            $steps=@(Read-OPAARCH4StepRecords -Path (Get-OPAStepJournalPath -Transaction $tx))
+            $steps=@($state.DiskSteps)
             [void](Get-OPAARCH7cInterruptedReview -Transaction $tx -State $state -Steps $steps -ConfirmDevLongArchive:$ConfirmDevLongArchive)
         }elseif($RecoverInterrupted){
             $steps=@(Read-OPAARCH4StepRecords -Path (Get-OPAStepJournalPath -Transaction $tx))
@@ -712,6 +751,20 @@ function Invoke-OPAARCH4Batch {
         $lease.Dispose()
         if($null -ne $arch8eMetrics){
             try{
+                try{
+                    $self=[Diagnostics.Process]::GetCurrentProcess()
+                    $arch8eMetrics.WorkerCpuMs=[math]::Round($self.TotalProcessorTime.TotalMilliseconds,3)
+                    $arch8eMetrics.WorkerPeakWorkingSetBytes=[long]$self.PeakWorkingSet64
+                    $arch8eMetrics.WorkerWorkingSetBytes=[long]$self.WorkingSet64
+                    if($null -ne $arch8eOutlookResource){
+                        $sample=Get-Process -Id $arch8eOutlookResource.Id -ErrorAction Stop
+                        if($sample.StartTime.ToUniversalTime().Ticks -eq $arch8eOutlookResource.StartUtcTicks){
+                            $arch8eMetrics.OutlookCpuDeltaMs=[math]::Round($sample.TotalProcessorTime.TotalMilliseconds-$arch8eOutlookResource.CpuMs,3)
+                            $arch8eMetrics.OutlookWorkingSetEndBytes=[long]$sample.WorkingSet64
+                            $arch8eMetrics.OutlookResourceSampleValid=$true
+                        }
+                    }
+                }catch{}
                 $arch8eRow=ConvertTo-OPAARCH8eMetrics -Metrics $arch8eMetrics -TotalTicks ([Diagnostics.Stopwatch]::GetTimestamp()-$arch8eWorkerStart) -Mode $Mode -TransactionId $arch8eTransactionId -Completed $arch8eCompleted
                 Write-Host ('ARCH8e1 PERFORMANCE '+(ConvertTo-Json -InputObject $arch8eRow -Compress))
             }catch{
