@@ -2531,3 +2531,118 @@ Describe 'ARCH8e4b incremental projected index from authoritative disk journal' 
         Test-Path -LiteralPath $script:e4bJournal | Should -BeFalse
     }
 }
+
+Describe 'ARCH8e5 fresh route identity cache and unchanged attachment witness' {
+    BeforeEach {
+        $script:e5Archive=Join-Path $TestDrive 'fake.Archive-2020.pst'
+        $script:e5Store=[pscustomobject]@{StoreID='ARCHIVE';FilePath=$script:e5Archive}
+        $script:e5Folder=[pscustomobject]@{EntryID='F1';StoreID='ARCHIVE';FolderPath='\\Archive\2020\Q1\Inbox'}
+        $script:e5Namespace=[pscustomobject]@{Folder=$script:e5Folder;Fail=$false;Calls=0}
+        $script:e5Namespace | Add-Member ScriptMethod GetFolderFromID {
+            param($id,$storeId)
+            $this.Calls++
+            if($this.Fail){throw 'stale folder identity'}
+            return $this.Folder
+        }
+        $script:e5Metrics=New-OPAARCH8eMetrics
+        $script:e5Params=@{Namespace=$script:e5Namespace;ArchiveStore=$script:e5Store;ArchivePst=$script:e5Archive;SourceFolderName='Inbox';SourceFolderPath='\\Source\Inbox';ReceivedTime=[datetime]'2020-01-01';Grouping='YearQuarter';RouteCache=@{};Metrics=$script:e5Metrics}
+        Mock Get-OPAArchiveFolder {return $script:e5Folder}
+    }
+    It 'reopens the exact folder by ID and avoids repeated hierarchy traversal' {
+        $params=$script:e5Params
+        (Get-OPAARCH8e5RouteFolder @params).EntryID | Should -BeExactly F1
+        (Get-OPAARCH8e5RouteFolder @params).EntryID | Should -BeExactly F1
+        $script:e5Namespace.Calls | Should -Be 1
+        $script:e5Metrics.RouteCacheHits | Should -Be 1
+        $script:e5Metrics.RouteCacheMisses | Should -Be 1
+        Should -Invoke Get-OPAArchiveFolder -Exactly -Times 1
+        $record=@($script:e5Params.RouteCache.Values)[0]
+        @($record.PSObject.Properties.Name).Count | Should -Be 3
+        $record.FolderId | Should -BeExactly F1
+    }
+    It 'separates grouping periods and archive parts' {
+        $params=$script:e5Params
+        [void](Get-OPAARCH8e5RouteFolder @params)
+        $script:e5Params.ReceivedTime=[datetime]'2020-04-01'
+        $script:e5Folder=[pscustomobject]@{EntryID='F2';StoreID='ARCHIVE';FolderPath='\\Archive\2020\Q2\Inbox'}
+        (Get-OPAARCH8e5RouteFolder @params).EntryID | Should -BeExactly F2
+        $part=Join-Path $TestDrive 'fake.Archive-2020-02.pst'
+        $script:e5Params.ArchivePst=$part
+        $script:e5Params.ArchiveStore=[pscustomobject]@{StoreID='PART2';FilePath=$part}
+        $script:e5Folder=[pscustomobject]@{EntryID='F3';StoreID='PART2';FolderPath='\\Part2\2020\Q2\Inbox'}
+        (Get-OPAARCH8e5RouteFolder @params).EntryID | Should -BeExactly F3
+        $script:e5Metrics.RouteCacheHits | Should -Be 0
+        Should -Invoke Get-OPAArchiveFolder -Exactly -Times 3
+    }
+    It 'invalidates a renamed cached folder and resolves the original route afresh' {
+        $params=$script:e5Params
+        [void](Get-OPAARCH8e5RouteFolder @params)
+        $script:e5Namespace.Folder.FolderPath='\\Archive\2020\Q1\Renamed'
+        $script:e5Folder=[pscustomobject]@{EntryID='NEW';StoreID='ARCHIVE';FolderPath='\\Archive\2020\Q1\Inbox'}
+        (Get-OPAARCH8e5RouteFolder @params).EntryID | Should -BeExactly NEW
+        $script:e5Metrics.RouteCacheInvalidations | Should -Be 1
+        $script:e5Metrics.RouteCacheHits | Should -Be 0
+        Should -Invoke Get-OPAArchiveFolder -Exactly -Times 2
+    }
+    It 'falls back on stale COM ID and never reuses an old StoreID after reopening' {
+        $params=$script:e5Params
+        [void](Get-OPAARCH8e5RouteFolder @params)
+        $script:e5Namespace.Fail=$true
+        [void](Get-OPAARCH8e5RouteFolder @params)
+        $script:e5Namespace.Fail=$false
+        $script:e5Store.StoreID='NEWSTORE'
+        $script:e5Folder=[pscustomobject]@{EntryID='F2';StoreID='NEWSTORE';FolderPath='\\Archive\2020\Q1\Inbox'}
+        (Get-OPAARCH8e5RouteFolder @params).EntryID | Should -BeExactly F2
+        $script:e5Metrics.RouteCacheInvalidations | Should -Be 2
+        $script:e5Metrics.RouteCacheHits | Should -Be 0
+        Should -Invoke Get-OPAArchiveFolder -Exactly -Times 3
+    }
+    It 'leaves escaped ancestry on the original resolver and does not cache it' {
+        $params=$script:e5Params
+        $script:e5Params.SourceFolderPath='\\Source\Inbox\A%2FB'
+        $script:e5Params.SourceFolderObject=[pscustomobject]@{Name='A/B'}
+        [void](Get-OPAARCH8e5RouteFolder @params)
+        [void](Get-OPAARCH8e5RouteFolder @params)
+        $script:e5Params.RouteCache.Count | Should -Be 0
+        $script:e5Metrics.RouteCacheBypasses | Should -Be 2
+        Should -Invoke Get-OPAArchiveFolder -Exactly -Times 2
+    }
+    It 'skips temporary workspace only for observed integer zero attachment count' {
+        $mail=[pscustomobject]@{Attachments=[pscustomobject]@{Count=[int]0}}
+        Mock New-OPA265ARCH2c2PrivateWorkspace {throw 'must not allocate for zero'}
+        @(Get-OPA265ARCH2bAttachmentWitnesses -Mail $mail -SkipEmptyAttachmentWorkspace -ARCH8eMetrics $script:e5Metrics).Count | Should -Be 0
+        $script:e5Metrics.EmptyAttachmentWorkspacesSkipped | Should -Be 1
+        Should -Invoke New-OPA265ARCH2c2PrivateWorkspace -Exactly -Times 0
+    }
+    It 'never treats unavailable collection or count as an empty attachment set' {
+        Mock New-OPA265ARCH2c2PrivateWorkspace {throw 'unexpected workspace'}
+        {Get-OPA265ARCH2bAttachmentWitnesses -Mail ([pscustomobject]@{Attachments=$null}) -SkipEmptyAttachmentWorkspace} | Should -Throw '*collection unavailable*'
+        {Get-OPA265ARCH2bAttachmentWitnesses -Mail ([pscustomobject]@{Attachments=[pscustomobject]@{Count=$null}}) -SkipEmptyAttachmentWorkspace} | Should -Throw '*count unavailable*'
+        Should -Invoke New-OPA265ARCH2c2PrivateWorkspace -Exactly -Times 0
+    }
+    It 'retains original private export and exact payload SHA for a nonempty collection' {
+        $att=[pscustomobject]@{Type=1;Size=4L;FileName='sample.bin';Bytes=[byte[]]@(0,1,2,255)}
+        $att | Add-Member ScriptMethod SaveAsFile {param($path) [IO.File]::WriteAllBytes($path,$this.Bytes)}
+        $collection=[pscustomobject]@{Count=1;Attachment=$att}
+        $collection | Add-Member ScriptMethod Item {param($n) return $this.Attachment}
+        $mail=[pscustomobject]@{Attachments=$collection}
+        $a=@(Get-OPA265ARCH2bAttachmentWitnesses -Mail $mail -ExtendedAttachmentWitness -TemporaryDirectory $TestDrive)
+        $b=@(Get-OPA265ARCH2bAttachmentWitnesses -Mail $mail -ExtendedAttachmentWitness -TemporaryDirectory $TestDrive -SkipEmptyAttachmentWorkspace -ARCH8eMetrics $script:e5Metrics)
+        $a.Count | Should -Be 1
+        (ConvertTo-Json -InputObject $b -Depth 8 -Compress) | Should -BeExactly (ConvertTo-Json -InputObject $a -Depth 8 -Compress)
+        $b[0].PayloadByteCount | Should -Be 4
+        $script:e5Metrics.EmptyAttachmentWorkspacesSkipped | Should -Be 0
+    }
+    It 'keeps full empty-attachment witness identical and independently detects a body change' {
+        $mail=[pscustomobject]@{Class=43;Subject='test';SenderEmailAddress='fake@example.test';To='test';CC='';BCC='';Body='original';HTMLBody='<p>original</p>';ReceivedTime=[datetime]'2020-01-01';SentOn=[datetime]'2020-01-01';UnRead=$false;Importance=1;Sensitivity=0;Categories='';Recipients=[pscustomobject]@{Count=0};Attachments=[pscustomobject]@{Count=0};Size=1024}
+        Mock Get-OPAInternetMessageId {'<synthetic@example.test>'}
+        $a=Get-OPA265ARCH2bMailSemanticWitness -Mail $mail -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -TemporaryDirectory $TestDrive
+        $b=Get-OPA265ARCH2bMailSemanticWitness -Mail $mail -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -SkipEmptyAttachmentWorkspace -ARCH8eMetrics $script:e5Metrics
+        (ConvertTo-Json -InputObject $b -Depth 8 -Compress) | Should -BeExactly (ConvertTo-Json -InputObject $a -Depth 8 -Compress)
+        $expected=[pscustomobject]@{Subject='test';Sender='fake@example.test';InternetMessageId='<synthetic@example.test>';SourceSemanticWitness=$a}
+        Test-OPAArchiveItemFingerprint -Item $mail -Expected $expected -SkipEmptyAttachmentWorkspace -ARCH8eMetrics $script:e5Metrics | Should -BeTrue
+        $mail.Body='changed'
+        Test-OPAArchiveItemFingerprint -Item $mail -Expected $expected -SkipEmptyAttachmentWorkspace -ARCH8eMetrics $script:e5Metrics | Should -BeFalse
+        $script:e5Metrics.EmptyAttachmentWorkspacesSkipped | Should -Be 3
+    }
+}

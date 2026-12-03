@@ -228,15 +228,29 @@ function Get-OPA265ARCH2bAttachmentWitnesses {
         [switch]$RecursiveEmbeddedWitness,
         [int]$EmbeddedDepth=0,
         [hashtable]$EmbeddedBudget,
-        [string]$TemporaryDirectory=[IO.Path]::GetTempPath()
+        [string]$TemporaryDirectory=[IO.Path]::GetTempPath(),
+        [switch]$SkipEmptyAttachmentWorkspace,
+        [System.Collections.IDictionary]$ARCH8eMetrics
     )
     # Private ACL must be applied atomically at creation. The exclusive lease
     # stays open throughout SaveAsFile / SHA256 / per-file cleanup.
     $workspaceLease=$null;$collection=$null;$captureError=$null
     try {
+        # Only an actual live integer zero can avoid workspace creation.
+        # Never infer absence from the selected plan or source witness.
+        if($SkipEmptyAttachmentWorkspace){
+            $collection=$Mail.Attachments
+            if($null -eq $collection){throw 'ARCH8e5 attachment collection unavailable.'}
+            $observedCount=$collection.Count
+            if($null -eq $observedCount){throw 'ARCH8e5 attachment count unavailable.'}
+            if($observedCount -is [int] -and $observedCount -eq 0){
+                if($null -ne $ARCH8eMetrics -and $ARCH8eMetrics.Contains('EmptyAttachmentWorkspacesSkipped')){$ARCH8eMetrics.EmptyAttachmentWorkspacesSkipped++}
+                return
+            }
+        }
         $workspaceLease=New-OPA265ARCH2c2PrivateWorkspace -TemporaryDirectory $TemporaryDirectory
         $workspace=[string]$workspaceLease.WorkspacePath
-        $collection=$Mail.Attachments
+        if($null -eq $collection){$collection=$Mail.Attachments}
         $count=[int]$collection.Count
         if($count -lt 0 -or $count -gt $MaxAttachmentCount){
             throw 'ARCH2b attachment count exceeds bounded witness limit; no Move authorized.'
@@ -392,7 +406,9 @@ function Get-OPA265ARCH2bMailSemanticWitness {
         [switch]$RecursiveEmbeddedWitness,
         [int]$EmbeddedDepth=0,
         [hashtable]$EmbeddedBudget,
-        [string]$TemporaryDirectory=[IO.Path]::GetTempPath()
+        [string]$TemporaryDirectory=[IO.Path]::GetTempPath(),
+        [switch]$SkipEmptyAttachmentWorkspace,
+        [System.Collections.IDictionary]$ARCH8eMetrics
     )
     if([int]$Mail.Class -ne 43){throw 'ARCH2b only Outlook MailItem class 43 supported.'}
     # The already-saved item is the source baseline, never a pre-Save template.
@@ -453,6 +469,10 @@ function Get-OPA265ARCH2bMailSemanticWitness {
             $attachmentArgs.EmbeddedDepth=$EmbeddedDepth
             $attachmentArgs.EmbeddedBudget=$EmbeddedBudget
         }
+    }
+    if($SkipEmptyAttachmentWorkspace){
+        $attachmentArgs.SkipEmptyAttachmentWorkspace=$true
+        $attachmentArgs.ARCH8eMetrics=$ARCH8eMetrics
     }
     $att=@(Get-OPA265ARCH2bAttachmentWitnesses @attachmentArgs)
     $witness=[pscustomobject][ordered]@{

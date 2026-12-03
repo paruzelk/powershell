@@ -186,7 +186,9 @@ function Test-OPAArchiveItemFingerprint {
         [Parameter(Mandatory=$true)][object]$Item,
         [Parameter(Mandatory=$true)][object]$Expected,
         [switch]$ReportDirectFailure,
-        [switch]$DiagnoseSenderMismatch
+        [switch]$DiagnoseSenderMismatch,
+        [switch]$SkipEmptyAttachmentWorkspace,
+        [System.Collections.IDictionary]$ARCH8eMetrics
     )
     # Only the direct recorded-ID probe reports reasons, not fallback scans.
     $reportFailure = {
@@ -228,16 +230,18 @@ function Test-OPAArchiveItemFingerprint {
     if ($null -ne $Expected.SourceSemanticWitness) {
         if (-not (Test-OPA265ARCH2bWitnessSchema -Witness $Expected.SourceSemanticWitness)) { & $reportFailure 'SourceWitnessInvalid'; return $false }
         try {
+            $arch8e5WitnessArgs=@{}
+            if($SkipEmptyAttachmentWorkspace){$arch8e5WitnessArgs=@{SkipEmptyAttachmentWorkspace=$true;ARCH8eMetrics=$ARCH8eMetrics}}
             if([string]$Expected.SourceSemanticWitness.Schema -cin @('2.6.5-ARCH5.MailSemanticWitness.2','2.6.5-ARCH5a.MailSemanticWitness.3')){
                 $recursive=[string]$Expected.SourceSemanticWitness.Schema -ceq '2.6.5-ARCH5a.MailSemanticWitness.3'
                 $allowComplex=@($Expected.SourceSemanticWitness.Attachments | Where-Object {[int]$_.Type -in @(5,6)}).Count -gt 0
                 if($recursive){
-                    $destinationWitness = Get-OPA265ARCH2bMailSemanticWitness -Mail $Item -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -AllowComplexAttachments:$allowComplex
+                    $destinationWitness = Get-OPA265ARCH2bMailSemanticWitness -Mail $Item -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -AllowComplexAttachments:$allowComplex @arch8e5WitnessArgs
                 }else{
-                    $destinationWitness = Get-OPA265ARCH2bMailSemanticWitness -Mail $Item -ExtendedAttachmentWitness -AllowComplexAttachments:$allowComplex
+                    $destinationWitness = Get-OPA265ARCH2bMailSemanticWitness -Mail $Item -ExtendedAttachmentWitness -AllowComplexAttachments:$allowComplex @arch8e5WitnessArgs
                 }
             }else{
-                $destinationWitness = Get-OPA265ARCH2bMailSemanticWitness -Mail $Item
+                $destinationWitness = Get-OPA265ARCH2bMailSemanticWitness -Mail $Item @arch8e5WitnessArgs
             }
             $semanticComparison = Compare-OPA265ARCH2bMailSemanticWitness -Source $Expected.SourceSemanticWitness -Destination $destinationWitness
             if (-not $semanticComparison.CriticalContentMatches) { & $reportFailure 'SemanticMismatch' @($semanticComparison.IssueCodes); return $false }
@@ -506,7 +510,9 @@ function Test-OPAArchiveMoves {
                             $exactRecordedRoute=($null -ne $parent -and [string]$parent.FolderPath -ieq [string]$target.FolderPath -and [string]$parent.StoreID -ieq [string]$store.StoreID)
                         }finally{Release-OPAComObject -Object $parent}
                         if($exactRecordedRoute){
-                            $verified=Test-OPAArchiveItemFingerprint -Item $direct -Expected $m -ReportDirectFailure -DiagnoseSenderMismatch
+                            $arch8e5VerifyArgs=@{}
+                            if($UseARCH8e2SourceTable){$arch8e5VerifyArgs=@{SkipEmptyAttachmentWorkspace=$true;ARCH8eMetrics=$ARCH8eMetrics}}
+                            $verified=Test-OPAArchiveItemFingerprint -Item $direct -Expected $m -ReportDirectFailure -DiagnoseSenderMismatch @arch8e5VerifyArgs
                         }
                     }
                     if(-not $exactRecordedRoute -and (Test-OPAArchiveItemFingerprint -Item $direct -Expected $m -ReportDirectFailure:$RequireSemanticWitness)){

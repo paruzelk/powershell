@@ -435,6 +435,76 @@ function Get-OPAArchivePstGrowthRatio {
     if ($ratio -gt $script:OPAArchiveGrowthRatioMax) { $ratio = $script:OPAArchiveGrowthRatioMax }
     return $ratio
 }
+# ARCH8e5: cache only string identities for normal routes, scoped to one
+# fresh long worker. Open a fresh folder by ID on every hit and validate live
+# path/store. No cached COM Folder RCWs and no bypass of original allocation,
+# capacity, distinct-store, candidate, route or journal fences.
+function Get-OPAARCH8e5RouteFolder {
+    [CmdletBinding()]
+    param([Parameter(Mandatory=$true)][object]$Namespace,
+          [Parameter(Mandatory=$true)][object]$ArchiveStore,
+          [Parameter(Mandatory=$true)][string]$ArchivePst,
+          [Parameter(Mandatory=$true)][datetime]$ReceivedTime,
+          [Parameter(Mandatory=$true)][string]$SourceFolderName,
+          [string]$SourceFolderPath,[object]$SourceFolderObject,
+          [string]$Grouping='YearQuarter',
+          [Parameter(Mandatory=$true)][hashtable]$RouteCache,
+          [System.Collections.IDictionary]$Metrics)
+    $args=@{ArchiveStore=$ArchiveStore;SourceFolderName=$SourceFolderName;SourceFolderPath=$SourceFolderPath;SourceFolderObject=$SourceFolderObject;ReceivedTime=$ReceivedTime;Grouping=$Grouping}
+    $measure=($null -ne $Metrics -and $Metrics.Contains('RouteCacheHits'))
+    # Escaped folder ancestry must still go through ARCH8c6 every time.
+    if(-not $SourceFolderPath -or $SourceFolderPath -match '%[0-9a-fA-F]{2}'){
+        if($measure){$Metrics.RouteCacheBypasses++}
+        return (Get-OPAArchiveFolder @args)
+    }
+    $relative=Get-OPAArchiveTargetPath -ReceivedTime $ReceivedTime -SourceFolderName $SourceFolderName -SourceFolderPath $SourceFolderPath -Grouping $Grouping
+    $path=[IO.Path]::GetFullPath($ArchivePst)
+    $key=$path+[char]0+$Grouping+[char]0+$relative
+    $storeId=''
+    try{
+        $storeId=[string]$ArchiveStore.StoreID
+        if(-not $storeId -or [IO.Path]::GetFullPath([string]$ArchiveStore.FilePath) -ine $path){$storeId=''}
+    }catch{$storeId=''}
+    if(-not $storeId -or -not $relative){
+        [void]$RouteCache.Remove($key)
+        if($measure){$Metrics.RouteCacheBypasses++}
+        return (Get-OPAArchiveFolder @args)
+    }
+    if($RouteCache.ContainsKey($key)){
+        $record=$RouteCache[$key]
+        $probe=$null;$valid=$false
+        try{
+            if([string]$record.StoreId -ieq $storeId -and [string]$record.FolderId){
+                $probe=$Namespace.GetFolderFromID([string]$record.FolderId,$storeId)
+                $valid=($null -ne $probe -and [string]$probe.EntryID -ieq [string]$record.FolderId -and
+                    [string]$probe.StoreID -ieq $storeId -and [string]$probe.FolderPath -ieq [string]$record.FolderPath)
+            }
+            if($valid){
+                if($measure){$Metrics.RouteCacheHits++}
+                return $probe
+            }
+        }catch{$valid=$false}
+        finally{if(-not $valid){Release-OPAComObject -Object $probe}}
+        [void]$RouteCache.Remove($key)
+        if($measure){$Metrics.RouteCacheInvalidations++}
+    }
+    if($measure){$Metrics.RouteCacheMisses++}
+    $folder=Get-OPAArchiveFolder @args
+    # The original route and destination validators still run on the result
+    # before any claim. Cache only exact relative path and live identity.
+    try{
+        $actual=[string]$folder.FolderPath
+        $pieces=@($actual -split '\\' | Where-Object {$_})
+        $actualRelative=if($pieces.Count -ge 2){[string]::Join('\',[string[]]@($pieces | Select-Object -Skip 1))}else{''}
+        $folderId=[string]$folder.EntryID
+        if($folderId -and [string]$folder.StoreID -ieq $storeId -and $actualRelative -ieq $relative){
+            if($RouteCache.Count -ge 500){$RouteCache.Clear()}
+            $RouteCache[$key]=[pscustomobject]@{StoreId=$storeId;FolderId=$folderId;FolderPath=$actual}
+        }
+    }catch{}
+    return $folder
+}
+
 function Get-OPAArchiveDestination {
     [CmdletBinding()]
     param(
@@ -457,7 +527,9 @@ function Get-OPAArchiveDestination {
         [object[]]$ARCH3mSyntheticExistingParts,
         # ARCH3n optional read-only ORIGINAL real Intent binding; only used
         # after existing ARCH3m fake TEMP checks, NEVER grants a real writer.
-        [object]$ARCH3nSyntheticRealIntentBinding
+        [object]$ARCH3nSyntheticRealIntentBinding,
+        [hashtable]$ARCH8e5RouteCache,
+        [System.Collections.IDictionary]$ARCH8eMetrics
     )
 
     $year = $ReceivedTime.Year
@@ -602,7 +674,11 @@ function Get-OPAArchiveDestination {
     $Transaction.State.ArchivePst = [string]$chosen.Path
     $Transaction.State.CurrentArchivePst = [string]$chosen.Path
 
-    $target = Get-OPAArchiveFolder -ArchiveStore $store -SourceFolderName $SourceFolderName -SourceFolderPath $SourceFolderPath -SourceFolderObject $SourceFolderObject -ReceivedTime $ReceivedTime -Grouping $ArchiveGrouping
+    if($null -ne $ARCH8e5RouteCache){
+        $target=Get-OPAARCH8e5RouteFolder -Namespace $Namespace -ArchiveStore $store -ArchivePst ([string]$chosen.Path) -SourceFolderName $SourceFolderName -SourceFolderPath $SourceFolderPath -SourceFolderObject $SourceFolderObject -ReceivedTime $ReceivedTime -Grouping $ArchiveGrouping -RouteCache $ARCH8e5RouteCache -Metrics $ARCH8eMetrics
+    }else{
+        $target = Get-OPAArchiveFolder -ArchiveStore $store -SourceFolderName $SourceFolderName -SourceFolderPath $SourceFolderPath -SourceFolderObject $SourceFolderObject -ReceivedTime $ReceivedTime -Grouping $ArchiveGrouping
+    }
     # PST initialization and folder creation allocate physical pages too.
     # Recheck against the measured baseline before permitting Outlook Move.
     $initializedSize = Get-OPAArchivePstSizeBytes -Path ([string]$chosen.Path)
@@ -972,6 +1048,8 @@ function Move-OPAItemsWithLimit {
     $safeCapacityBytes = Get-OPAArchiveSafeCapacityBytes -MaxArchivePstSizeGB $MaxArchivePstSizeGB -SafetyMarginGB $SafetyMarginGB
 
     $candidateIndex = 0
+    $arch8e5Routes=$null
+    if($ConfirmDevLongArchive -and $ARCH4Batch -and $ARCH5Batch -and -not $Resume){$arch8e5Routes=@{}}
     $batchClock=[Diagnostics.Stopwatch]::StartNew()
     while ($candidateIndex -lt $candidatePool.Count -and $executed -lt $Limit) {
         $candidate = $candidatePool[$candidateIndex]
@@ -1007,7 +1085,7 @@ function Move-OPAItemsWithLimit {
             continue
         }
 
-        $item = $null; $moved = $null; $moveCompleted = $false; $moveAttemptClaimed = $false
+        $item = $null; $moved = $null; $dest=$null; $moveCompleted = $false; $moveAttemptClaimed = $false
         $semanticPreflightBlocked = $false
         $itemLocalRead=$true
         $arch3dOperation=$null; $arch3dDestinationPath=''; $arch3dTargetFolder=''; $arch3dWitnessSha=''
@@ -1077,6 +1155,10 @@ function Move-OPAItemsWithLimit {
             $dest = $null
             $arch8c6FolderArgs=@{}
             if($folderPath -match '%[0-9a-fA-F]{2}'){$arch8c6FolderArgs.SourceFolderObject=$source}
+            if($null -ne $arch8e5Routes){
+                $arch8c6FolderArgs.ARCH8e5RouteCache=$arch8e5Routes
+                $arch8c6FolderArgs.ARCH8eMetrics=$ARCH8eMetrics
+            }
             try {
                 if($ARCH3mSyntheticForcePart2){
                     $dest = Get-OPAArchiveDestination -Namespace $Namespace -Transaction $Transaction -SourcePst $Transaction.State.SourcePst -ReceivedTime $dt -ItemSize $itemSize -MaxArchivePstSizeGB $MaxArchivePstSizeGB -SafetyMarginGB $SafetyMarginGB -ArchiveGrouping $ArchiveGrouping -SourceFolderName ([string]$source.Name) -SourceFolderPath $folderPath -AccountEmail ([string]$Transaction.State.AccountEmail) -ARCH3mSyntheticPart2Scope $arch3dScope -ARCH3mSyntheticCandidate $candidate -ARCH3mSyntheticExistingParts @($existingArchivePaths)
@@ -1128,7 +1210,9 @@ function Move-OPAItemsWithLimit {
             if($ARCH5Batch){
                 Assert-OPAARCH5Route -SourcePst ([string]$Transaction.State.SourcePst) -ArchiveDate $dt -SourceFolderPath $folderPath -TargetFolderPath ([string]$dest.Folder.FolderPath) -ArchivePst ([string]$dest.Path) -Grouping $ArchiveGrouping -AllowLocalFolderDeferral:$ConfirmDevLongArchive
                 $itemLocalRead=$true
-                $sourceSemanticWitness = Get-OPA265ARCH2bMailSemanticWitness -Mail $item -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -AllowComplexAttachments:$ConfirmComplexAttachments -AllowLocalExportDeferral:$ARCH6DeferredPolicy
+                $arch8e5WitnessArgs=@{}
+                if($null -ne $arch8e5Routes){$arch8e5WitnessArgs=@{SkipEmptyAttachmentWorkspace=$true;ARCH8eMetrics=$ARCH8eMetrics}}
+                $sourceSemanticWitness = Get-OPA265ARCH2bMailSemanticWitness -Mail $item -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -AllowComplexAttachments:$ConfirmComplexAttachments -AllowLocalExportDeferral:$ARCH6DeferredPolicy @arch8e5WitnessArgs
             }else{
                 $sourceSemanticWitness = Get-OPA265ARCH2bMailSemanticWitness -Mail $item
             }
@@ -1292,6 +1376,7 @@ function Move-OPAItemsWithLimit {
             }
         }
         catch {
+            if($null -ne $arch8e5Routes){$arch8e5Routes.Clear()}
             if($ARCH3dSyntheticBoundary){
                 # An immutable PrepareIntent/MoveClaimed may already exist.
                 # Test-only protected mode NEVER converts an exception into a
@@ -1340,6 +1425,7 @@ function Move-OPAItemsWithLimit {
         finally {
             Release-OPAComObject -Object $moved
             Release-OPAComObject -Object $item
+            if($null -ne $arch8e5Routes -and $null -ne $dest){Release-OPAComObject -Object $dest.Folder}
         }
     }
 
