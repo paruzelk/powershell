@@ -89,6 +89,13 @@ function Get-OPAARCH7fRecoveryDelay {
     param([ValidateRange(0,300)][int]$BaseSeconds,[ValidateRange(1,10)][int]$Attempt)
     return [int][Math]::Min(300,($BaseSeconds*[Math]::Pow(2,$Attempt-1)))
 }
+# ARCH8c8: known read/connect failures, not arbitrary errors or journal failures.
+function Test-OPAARCH8c8TransientResponse {
+    param([object]$Worker)
+    if($null -eq $Worker -or -not $Worker.Exited -or $Worker.ExitCode -ne 0 -or $null -eq $Worker.Result){return $false}
+    $r=$Worker.Result
+    return ($r.Schema -ceq '2.6.5-ARCH8c8.Transient.1' -and $r.Status -cin @('OutlookUnavailable','SelectionIncomplete') -and $r.ProductionReady -eq $false)
+}
 function Invoke-OPAARCH7dSequence {
     [CmdletBinding()]
     param([scriptblock]$ReadPending,[scriptblock]$Archive,[scriptblock]$Resume,[scriptblock]$Record,
@@ -96,7 +103,7 @@ function Invoke-OPAARCH7dSequence {
           [ValidateRange(0,300)][int]$RetryDelaySeconds=5,[switch]$RecoverOnly,[switch]$ConfirmDevLongArchive)
     $devLiveCap=if($ConfirmDevLongArchive){500}else{10}
     $verified=0;$deferred=0;$unprocessed=0;$batches=0;$archives=0;$recoveries=0;$last=''
-    $status='BatchLimitReached';$lastRecovery=$null;$lastBatchResult=$null;$lastArchiveExitCode=$null;$lastArchiveWorkerId=$null
+    $status='BatchLimitReached';$lastRecovery=$null;$lastBatchResult=$null;$lastArchiveExitCode=$null;$lastArchiveWorkerId=$null;$lastTransient='';$archiveInterrupted=$false
     while($batches -lt $MaxBatches){
         $p=& $ReadPending
         if($null -eq $p){
@@ -107,7 +114,11 @@ function Invoke-OPAARCH7dSequence {
             if(-not $a.Exited){$status='WorkerStillRunning';break}
             if($a.ExitCode -isnot [int]){$status='WorkerExitCodeUnavailable';break}
             $p=& $ReadPending
+            $archiveTransient=Test-OPAARCH8c8TransientResponse -Worker $a
+            $archiveInterrupted=($a.ExitCode -ne 0 -or $archiveTransient)
+            if($archiveTransient){$lastTransient=[string]$a.Result.Status}
             if($null -eq $p){
+                if($archiveTransient){$status='TransientWorkerFailure';break}
                 if($a.ExitCode -ne 0 -or $null -eq $a.Result){$status='ArchiveFailedWithoutPending';break}
                 $r=$a.Result
                 if($r.Status -ceq 'NoEligibleFolders'){$status='NoEligibleFolders';break}
@@ -116,7 +127,7 @@ function Invoke-OPAARCH7dSequence {
                 if([int]$r.Planned -eq 0){$status='NoEligibleMessages';break}
                 continue
             }
-            if($a.ExitCode -eq 0 -and ($null -eq $a.Result -or $a.Result.Status -cne 'BatchReturnedFreshWorkerResumeRequired' -or $a.Result.TransactionId -cne $p.TransactionId)){throw 'ARCH7d mismatched Archive response/pending.'}
+            if($a.ExitCode -eq 0 -and -not $archiveTransient -and ($null -eq $a.Result -or $a.Result.Status -cne 'BatchReturnedFreshWorkerResumeRequired' -or $a.Result.TransactionId -cne $p.TransactionId)){throw 'ARCH7d mismatched Archive response/pending.'}
             if($p.MoveWorkerId -ne $a.WorkerId){throw 'ARCH7d pending not owned by launched Archive worker.'}
         }
         $last=[string]$p.TransactionId
@@ -145,15 +156,19 @@ function Invoke-OPAARCH7dSequence {
                 }
                 $verified+=[int]$r.Verified;$deferred+=[int]$r.Deferred;$unprocessed+=[int]$r.Unprocessed
                 $batches++;$completed=$true;$lastRecovery=$r;$lastBatchResult=$r
-                if($RecoverOnly -or [int]$r.Unprocessed -gt 0){$status='RecoveredPendingBatch'}
+                $interrupted=($archiveInterrupted -or $r.PSObject.Properties.Name -contains 'SelectionInterrupted' -and $r.SelectionInterrupted -eq $true -or $r.PSObject.Properties.Name -contains 'NaturalOutlookRestart' -and $r.NaturalOutlookRestart -eq $true)
+                if($RecoverOnly -or [int]$r.Unprocessed -gt 0 -or ($ConfirmDevLongArchive -and $interrupted)){$status='RecoveredPendingBatch'}
                 break
             }
             if($null -eq $after){$status='RecoveryExitWithoutEvidence';break}
-            $status='RecoveryAttemptsExhausted'
+            if(Test-OPAARCH8c8TransientResponse -Worker $v){
+                $lastTransient=[string]$v.Result.Status
+                $status='TransientWorkerFailure'
+            }else{$lastTransient='';$status='RecoveryAttemptsExhausted'}
             if($attempt -lt $MaxResumeAttempts -and $RetryDelaySeconds -gt 0){Start-Sleep -Seconds (Get-OPAARCH7fRecoveryDelay -BaseSeconds $RetryDelaySeconds -Attempt $attempt)}
         }
-        if(-not $completed -or $RecoverOnly -or $unprocessed -gt 0){break}
+        if(-not $completed -or $RecoverOnly -or $unprocessed -gt 0 -or $status -ceq 'RecoveredPendingBatch'){break}
         $status='BatchLimitReached'
     }
-    return [pscustomobject]@{Schema='2.6.5-ARCH7d.Supervisor.1';Status=$status;Batches=$batches;Verified=$verified;Deferred=$deferred;Unprocessed=$unprocessed;ArchiveWorkers=$archives;ResumeWorkers=$recoveries;LastTransactionId=$last;LastArchiveExitCode=$lastArchiveExitCode;LastArchiveWorkerId=$lastArchiveWorkerId;LastRecovery=$lastRecovery;LastBatchResult=$lastBatchResult;OutlookRestartRequired=$false;AutomaticMoveRetryAllowed=$false;ProductionReady=$false}
+    return [pscustomobject]@{Schema='2.6.5-ARCH7d.Supervisor.1';Status=$status;Batches=$batches;Verified=$verified;Deferred=$deferred;Unprocessed=$unprocessed;ArchiveWorkers=$archives;ResumeWorkers=$recoveries;LastTransactionId=$last;LastArchiveExitCode=$lastArchiveExitCode;LastArchiveWorkerId=$lastArchiveWorkerId;LastRecovery=$lastRecovery;LastBatchResult=$lastBatchResult;LastTransientFailure=$lastTransient;OutlookRestartRequired=$false;AutomaticMoveRetryAllowed=$false;ProductionReady=$false}
 }

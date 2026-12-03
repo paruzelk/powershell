@@ -1927,3 +1927,67 @@ Describe 'ARCH8c7 retryable pre-Move deferred history' {
         {Get-OPAARCH8c7RetryDecision -Rows @($a,$c)} | Should -Throw '*conflicting or premature*'
     }
 }
+
+Describe 'ARCH8c8 continuous stop policy' {
+    BeforeAll {
+        function New-ARCH8c8Result {
+            param([string]$Status,[int]$Batches=0,[int]$Verified=0,[int]$Deferred=0,[int]$Unprocessed=0,[string]$Transient='',[object]$Recovery=$null)
+            [pscustomobject]@{Schema='2.6.5-ARCH7d.Supervisor.1';Status=$Status;Batches=$Batches;Verified=$Verified;Deferred=$Deferred;Unprocessed=$Unprocessed;LastTransientFailure=$Transient;LastRecovery=$Recovery;LastBatchResult=$null;ProductionReady=$false;AutomaticMoveRetryAllowed=$false;OutlookRestartRequired=$false}
+        }
+    }
+    It 'recognizes the actual zero-plan natural Outlook restart as wait, never exhaustion' {
+        $recovery=[pscustomobject]@{PendingCleared=$true;MoveInvocations=0;NaturalOutlookRestart=$true}
+        $r=New-ARCH8c8Result -Status RecoveredPendingBatch -Batches 1 -Recovery $recovery
+        Get-OPAARCH8c8RunDecision -Result $r -PendingExists $false | Should -BeExactly Wait
+        {Get-OPAARCH8c8RunDecision -Result $r -PendingExists $true} | Should -Throw '*incomplete batch proof*'
+        $recovery.NaturalOutlookRestart=$false
+        Get-OPAARCH8c8RunDecision -Result $r -PendingExists $false | Should -BeExactly UnknownNoProgress
+    }
+    It 'backs off through four temporary failures and a recovered zero-plan batch, then archives and exhausts' {
+        $row=[pscustomobject]@{SourcePst='C:\fake.pst';Directory='C:\fake';StoreId='S'}
+        $script:c8calls=0;$script:c8delays=New-Object 'System.Collections.Generic.List[int]'
+        $r=Invoke-OPAARCH7eSourceSequence -Sources @($row) -MaxBatchesPerSource 0 -ConfirmDevLongArchive -PendingOwner {param($directory,$members)} -RetryWait {param($seconds) $script:c8delays.Add($seconds)} -RunSource {
+            param($member)
+            $script:c8calls++
+            if($script:c8calls -le 4){New-ARCH8c8Result -Status TransientWorkerFailure -Transient SelectionIncomplete}
+            elseif($script:c8calls -eq 5){New-ARCH8c8Result -Status RecoveredPendingBatch -Batches 1 -Recovery ([pscustomobject]@{PendingCleared=$true;MoveInvocations=0;NaturalOutlookRestart=$true})}
+            elseif($script:c8calls -eq 6){New-ARCH8c8Result -Status BatchLimitReached -Batches 1 -Verified 10}
+            else{New-ARCH8c8Result -Status NoEligibleMessages}
+        }
+        $r.Status | Should -BeExactly AllSourcesExhausted
+        $r.Verified | Should -Be 10
+        ($script:c8delays.ToArray() -join ',') | Should -BeExactly '30,60,120,240,300'
+        $script:c8calls | Should -Be 7
+    }
+    It 'blocks uncertain worker results and refuses an exhaustion claim with a pending transaction' {
+        foreach($status in @('WorkerStillRunning','WorkerExitCodeUnavailable','RecoveryExitWithoutEvidence','RecoveryAttemptsExhausted','ArchiveFailedWithoutPending')){
+            Get-OPAARCH8c8RunDecision -Result (New-ARCH8c8Result -Status $status) -PendingExists $false | Should -BeExactly Block
+        }
+        {Get-OPAARCH8c8RunDecision -Result (New-ARCH8c8Result -Status NoEligibleMessages) -PendingExists $true} | Should -Throw '*exhaustion proof*'
+    }
+    It 'preserves an interrupted empty recovery status instead of overwriting it with BatchLimitReached' {
+        $script:c8pending=$null
+        $r=Invoke-OPAARCH7dSequence -ConfirmDevLongArchive -MaxBatches 1 -ReadPending {$script:c8pending} -Record {param($phase,$data)} -Archive {
+            $script:c8pending=[pscustomobject]@{TransactionId='20261203-092157-c1b3e59f';MoveWorkerId=100}
+            [pscustomobject]@{Exited=$true;ExitCode=1;WorkerId=100;Result=$null}
+        } -Resume {
+            param($id)
+            $script:c8pending=$null
+            [pscustomobject]@{Exited=$true;ExitCode=0;WorkerId=200;Result=[pscustomobject]@{Schema='2.6.5-ARCH4.Completed.1';Status='LiveInterruptedBatchRecovered';TransactionId=$id;PendingCleared=$true;OutlookRestartRequired=$false;VerifyWorkerId=200;MoveWorkerId=100;MoveInvocations=0;Verified=0;Indexed=0;Reconciled=0;Deferred=0;DeferredRecorded=0;Planned=0;Unprocessed=0;NaturalOutlookRestart=$true}}
+        }
+        $r.Status | Should -BeExactly RecoveredPendingBatch
+        $r.Batches | Should -Be 1
+        $r.LastRecovery.NaturalOutlookRestart | Should -BeTrue
+    }
+    It 'never confuses a structured transient worker response with proven completion' {
+        $worker=[pscustomobject]@{Exited=$true;ExitCode=0;WorkerId=100;Result=[pscustomobject]@{Schema='2.6.5-ARCH8c8.Transient.1';Status='SelectionIncomplete';ProductionReady=$false}}
+        Test-OPAARCH8c8TransientResponse -Worker $worker | Should -BeTrue
+        $script:c8worker=$worker
+        $r=Invoke-OPAARCH7dSequence -ConfirmDevLongArchive -MaxBatches 1 -ReadPending {$null} -Record {param($phase,$data)} -Archive {$script:c8worker} -Resume {throw 'unexpected recovery'}
+        $r.Status | Should -BeExactly TransientWorkerFailure
+        $r.Batches | Should -Be 0
+        Get-OPAARCH8c8RunDecision -Result $r -PendingExists $false | Should -BeExactly Wait
+        $worker.Result.Status='UnknownError'
+        Test-OPAARCH8c8TransientResponse -Worker $worker | Should -BeFalse
+    }
+}

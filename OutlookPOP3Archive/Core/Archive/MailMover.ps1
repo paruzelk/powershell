@@ -838,13 +838,18 @@ function Move-OPAItemsWithLimit {
     }
     else {
         $candidateRows = New-Object System.Collections.Generic.List[object]
+        $selectionIncomplete=$false
         foreach ($folder in $sourceFolders) {
             try {
                 $folderLimit=if($ARCH4Batch){$Limit}else{[Math]::Max($Limit * 3, $Limit + 20)}
                 if($ARCH5Batch){
                     $selection=Get-OPAArchiveCandidates -SourceFolder $folder -Limit $folderLimit -ExcludeEntryIds $duplicateIds -OlderThanCutoff $OlderThanCutoff -Diagnostics
-                    if($null -eq $selection -or [int]$selection.SelectionErrors -gt 0 -or [int]$selection.MissingArchiveDate -gt 0){
-                        throw 'ARCH6 candidate selection incomplete; no automatic exhaustion or new Move.'
+                    if($null -eq $selection){throw 'ARCH6 candidate selection incomplete; no automatic exhaustion or new Move.'}
+                    if([int]$selection.SelectionErrors -gt 0 -or [int]$selection.MissingArchiveDate -gt 0){
+                        if(-not $ConfirmDevLongArchive){throw 'ARCH6 candidate selection incomplete; no automatic exhaustion or new Move.'}
+                        $selectionIncomplete=$true
+                        Write-Warning ('ARCH8c8 SelectionIncomplete: folder='+[string]$folder.FolderPath+'; ReadErrors='+$selection.SelectionErrors+'; MissingDate='+$selection.MissingArchiveDate)
+                        foreach($problem in @($selection.SelectionErrorDetails | Select-Object -First 20)){Write-Warning ('ARCH8c8 selection detail: '+$problem)}
                     }
                     $folderCandidates=@($selection.Candidates)
                 }else{
@@ -855,18 +860,26 @@ function Move-OPAItemsWithLimit {
                 }
             }
             catch {
-                if($ARCH5Batch){throw}
+                if($ARCH5Batch){
+                    if(-not $ConfirmDevLongArchive -or $_.Exception.Message -cnotmatch '^(ARCH8c8 selection collection unavailable\.|Unable to access Outlook folder items: .+)$'){throw}
+                    $selectionIncomplete=$true
+                    Write-Warning ('ARCH8c8 SelectionIncomplete: folder='+[string]$folder.FolderPath+'; collection unavailable.')
+                    continue
+                }
                 Save-OPAArchiveTransaction -Transaction $Transaction -Status 'Running' -Step 'FolderSelectionSkipped' -Message ("Folder selection failed and was skipped: {0} | {1}" -f [string]$folder.FolderPath,$_.Exception.Message) -TargetFolderPath $null
             }
         }
 
         # ARCH8c7: only after complete ordinary selection is empty, release
         # eligible prior pre-Move skips, never verified index identities.
+        if($ARCH4Batch -and $candidateRows.Count -eq 0 -and $selectionIncomplete){
+            throw 'ARCH8c8 selection incomplete; fresh selection required.'
+        }
         if($ARCH4Batch -and $candidateRows.Count -eq 0 -and $DeferredRetryEntryIds){
             $retryExclusions=@($indexedIds)+@($DeferredEntryIds | Where-Object {$_ -notin $DeferredRetryEntryIds})
             foreach($folder in $sourceFolders){
                 $selection=Get-OPAArchiveCandidates -SourceFolder $folder -Limit $Limit -ExcludeEntryIds $retryExclusions -OlderThanCutoff $OlderThanCutoff -Diagnostics
-                if($null -eq $selection -or [int]$selection.SelectionErrors -gt 0 -or [int]$selection.MissingArchiveDate -gt 0){throw 'ARCH8c7 retry selection incomplete.'}
+                if($null -eq $selection -or [int]$selection.SelectionErrors -gt 0 -or [int]$selection.MissingArchiveDate -gt 0){throw 'ARCH8c8 selection incomplete; fresh selection required.'}
                 foreach($candidate in @($selection.Candidates)){
                     if([string]$candidate.EntryID -in $DeferredRetryEntryIds -and [string]$candidate.EntryID -notin $indexedIds){$candidateRows.Add($candidate) | Out-Null}
                 }

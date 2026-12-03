@@ -70,7 +70,7 @@ function Get-OPAArchiveCandidates {
     catch { throw "Unable to access Outlook folder items: $($_.Exception.Message)" }
 
     $originalCount = 0
-    try { $originalCount = [int]$items.Count } catch {}
+    try { $originalCount = [int]$items.Count } catch {if($Diagnostics){throw 'ARCH8c8 selection collection unavailable.'}}
 
     $cutoff = $null
     if ($null -ne $OlderThanCutoff) {
@@ -191,7 +191,7 @@ function Get-OPAArchiveCandidates {
     }
 
     $count = 0
-    try { $count = [int]$filteredItems.Count } catch {}
+    try { $count = [int]$filteredItems.Count } catch {if($Diagnostics){throw 'ARCH8c8 selection collection unavailable.'}}
 
     # Upper bound on collected candidates. Prevents an end-to-end scan when
     # every item passes the age test (Sort path has no cutoff-based early
@@ -208,7 +208,7 @@ function Get-OPAArchiveCandidates {
         $item = $null
         try {
             $item = $filteredItems.Item($i)
-            if ($null -eq $item) { continue }
+            if ($null -eq $item) { if($Diagnostics){$selectionErrors++;if($selectionErrorDetails.Count -lt 20){$selectionErrorDetails.Add(("Item unavailable in '{0}' at index {1}" -f $folderName,$i)) | Out-Null}};continue }
 
             $class = 0
             try { $class = [int]$item.Class } catch { $selectionErrors++; if ($selectionErrorDetails.Count -lt 20) { $selectionErrorDetails.Add(("Class read failed in '{0}': {1}" -f $folderName,$_.Exception.Message)) | Out-Null }; continue }

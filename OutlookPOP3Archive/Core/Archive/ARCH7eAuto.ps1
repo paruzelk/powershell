@@ -68,10 +68,35 @@ function Wait-OPAARCH8c5Outlook {
     }
 }
 
+# ARCH8c8 central policy for continuous Auto. A closed empty batch is not
+# exhaustion. Known transient failures pause; unknown worker outcomes block.
+function Get-OPAARCH8c8RunDecision {
+    [CmdletBinding()]
+    param([object]$Result,[bool]$PendingExists)
+    $status=[string]$Result.Status
+    if($status -cin @('WorkerStillRunning','WorkerExitCodeUnavailable','RecoveryExitWithoutEvidence')){return 'Block'}
+    if($status -cin @('NoEligibleFolders','NoEligibleMessages')){
+        if($PendingExists -or [int]$Result.Verified -ne 0 -or [int]$Result.Deferred -ne 0 -or [int]$Result.Unprocessed -ne 0){throw 'ARCH8c8 invalid exhaustion proof.'}
+        return 'Exhausted'
+    }
+    $transient=($Result.PSObject.Properties.Name -contains 'LastTransientFailure' -and $Result.LastTransientFailure -cin @('OutlookUnavailable','SelectionIncomplete'))
+    if($status -ceq 'TransientWorkerFailure'){
+        if(-not $transient -or [int]$Result.Batches -ne 0 -or [int]$Result.Verified -ne 0 -or [int]$Result.Deferred -ne 0 -or [int]$Result.Unprocessed -ne 0){throw 'ARCH8c8 invalid transient response.'}
+        return 'Wait'
+    }
+    if($status -cnotin @('BatchLimitReached','RecoveredPendingBatch')){return 'Block'}
+    if($PendingExists -or [int]$Result.Batches -ne 1){throw 'ARCH8c8 incomplete batch proof.'}
+    if(([int]$Result.Verified+[int]$Result.Deferred) -gt 0){return 'Continue'}
+    if($status -ceq 'RecoveredPendingBatch' -and $null -ne $Result.LastRecovery -and $Result.LastRecovery.PendingCleared -eq $true -and [int]$Result.LastRecovery.MoveInvocations -eq 0 -and
+       ($transient -or ($Result.LastRecovery.PSObject.Properties.Name -contains 'NaturalOutlookRestart' -and $Result.LastRecovery.NaturalOutlookRestart -eq $true))){
+        return 'Wait'
+    }
+    return 'UnknownNoProgress'
+}
 function Invoke-OPAARCH7eSourceSequence {
     [CmdletBinding()]
     param([AllowEmptyCollection()][object[]]$Sources,[scriptblock]$PendingOwner,[scriptblock]$RunSource,
-          [ValidateRange(0,100)][int]$MaxBatchesPerSource,[ValidateRange(0,300)][int]$BatchDelaySeconds=0,[scriptblock]$Record,[switch]$ConfirmDevLongArchive,[scriptblock]$OutlookReady)
+          [ValidateRange(0,100)][int]$MaxBatchesPerSource,[ValidateRange(0,300)][int]$BatchDelaySeconds=0,[scriptblock]$Record,[switch]$ConfirmDevLongArchive,[scriptblock]$OutlookReady,[scriptblock]$RetryWait)
     if($MaxBatchesPerSource -eq 0 -and -not $ConfirmDevLongArchive){throw 'ARCH8a unlimited requires explicit long test scope.'}
     $devLiveCap=if($ConfirmDevLongArchive){500}else{10}
     $results=New-Object 'System.Collections.Generic.List[object]'
@@ -94,7 +119,7 @@ function Invoke-OPAARCH7eSourceSequence {
                 $results.Add([pscustomobject]@{SourcePst=$member.SourcePst;Status='NotRunBlocked';Verified=0;Deferred=0;Batches=0})
                 continue
             }
-            $verified=0;$deferred=0;$batches=0;$attempts=0;$status='BatchLimitReached';$last=$null;$detail='';$consecutiveEmptyRecoveries=0;$lastOutlookIdentity=''
+            $verified=0;$deferred=0;$batches=0;$attempts=0;$status='BatchLimitReached';$last=$null;$detail='';$consecutiveEmptyRecoveries=0;$lastOutlookIdentity='';$transientStreak=0
             while($MaxBatchesPerSource -eq 0 -or $attempts -lt $MaxBatchesPerSource){
                 try{
                     $current=& $PendingOwner $group.Name $members
@@ -118,6 +143,19 @@ function Invoke-OPAARCH7eSourceSequence {
                     $status=[string]$last.Status
                     if($Record){& $Record 'Batch' $member $last}
                     if($status -cin @('WorkerStillRunning','WorkerExitCodeUnavailable','RecoveryExitWithoutEvidence')){$halt=$true;break}
+                    if($ConfirmDevLongArchive -and $MaxBatchesPerSource -eq 0 -and $RetryWait){
+                        $decision=Get-OPAARCH8c8RunDecision -Result $last -PendingExists ($null -ne (& $PendingOwner $group.Name $members))
+                        if($decision -ceq 'Wait'){
+                            $transientStreak++
+                            $seconds=[int][math]::Min(300,30*[math]::Pow(2,[math]::Min(4,$transientStreak-1)))
+                            if($Record){& $Record 'TransientWait' $member $last}
+                            & $RetryWait $seconds
+                            $lastOutlookIdentity=''
+                            continue
+                        }
+                        if($decision -ceq 'Continue'){$transientStreak=0}
+                    }
+                    if($status -ceq 'TransientWorkerFailure'){break}
                     if($status -cin @('NoEligibleFolders','NoEligibleMessages')){
                         if($ConfirmDevLongArchive -and ([int]$last.Verified -ne 0 -or [int]$last.Deferred -ne 0 -or [int]$last.Unprocessed -ne 0)){throw 'ARCH8a inconsistent exhaustion response.'}
                         if($null -ne (& $PendingOwner $group.Name $members)){throw 'ARCH7e exhaustion with pending.'}
@@ -244,7 +282,9 @@ function Invoke-OPAARCH7eAuto {
             if($arch7eRetryDelay -ne 5){$params.RetryDelaySeconds=$arch7eRetryDelay}
             & $arch7eControllerPath @params
         }
-        $autoResult=Invoke-OPAARCH7eSourceSequence -Sources $sourceRows -PendingOwner $arch7eRead -RunSource $arch7eRun -MaxBatchesPerSource $MaxBatchesPerSource -BatchDelaySeconds $BatchDelaySeconds -Record $Record -ConfirmDevLongArchive:$ConfirmDevLongArchive -OutlookReady $arch8c5Ready
+        $arch8c8RetryWait=$null
+        if($ConfirmDevLongArchive -and $MaxBatchesPerSource -eq 0){$arch8c8RetryWait={param($seconds) Start-Sleep -Seconds $seconds}}
+        $autoResult=Invoke-OPAARCH7eSourceSequence -Sources $sourceRows -PendingOwner $arch7eRead -RunSource $arch7eRun -MaxBatchesPerSource $MaxBatchesPerSource -BatchDelaySeconds $BatchDelaySeconds -Record $Record -ConfirmDevLongArchive:$ConfirmDevLongArchive -OutlookReady $arch8c5Ready -RetryWait $arch8c8RetryWait
         if($RdsArchiveGroupSid -and $MaxBatchesPerSource -eq 0 -and $autoResult.Status -ceq 'AllSourcesExhausted'){
             $heldReviews=@(foreach($row in $sourceRows){
                 if(-not [IO.Directory]::Exists($row.Directory) -or @(Get-ChildItem -LiteralPath $row.Directory -Filter 'ARCH8a3-held-*.json' -File).Count -eq 0){continue}

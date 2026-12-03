@@ -623,7 +623,7 @@ function Invoke-OPAARCH4Batch {
             Assert-OPAARCH7bOutlookIdentity -Pending $verificationProcess -Outlook (Get-OPAARCH4OutlookProcess)
             [IO.File]::Delete($pending)
             if([IO.File]::Exists($pending)){throw 'ARCH7c pending marker remains.'}
-            $completed | Add-Member -NotePropertyMembers @{PendingCleared=$true;OriginalOutlookProcessId=$p.MoveProcessId;OutlookProcessId=$proc.Id;OutlookProcessStartUtcTicks=$proc.StartUtcTicks;MoveWorkerId=$p.MoveWorkerId;VerifyWorkerId=$worker.Id;OutlookRestartRequired=$false;NaturalOutlookRestart=([long]$proc.StartUtcTicks -ne [long]$p.MoveProcessStartUtcTicks)}
+            $completed | Add-Member -NotePropertyMembers @{PendingCleared=$true;OriginalOutlookProcessId=$p.MoveProcessId;OutlookProcessId=$proc.Id;OutlookProcessStartUtcTicks=$proc.StartUtcTicks;MoveWorkerId=$p.MoveWorkerId;VerifyWorkerId=$worker.Id;OutlookRestartRequired=$false;NaturalOutlookRestart=([long]$proc.StartUtcTicks -ne [long]$p.MoveProcessStartUtcTicks);SelectionInterrupted=(-not $state.AwaitingRestart)}
             return $completed
         }
         if($RecoverInterrupted){

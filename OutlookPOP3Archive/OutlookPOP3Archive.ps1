@@ -1712,6 +1712,17 @@ catch {
         Write-Host $_.Exception.InnerException.Message
         Write-Host $_.Exception.InnerException.StackTrace
     }
+    # Only these explicit read/connect errors are safe to classify as transient.
+    # The controller still recovers any existing pending transaction first.
+    if($ConfirmDevLongArchive -and $ConfirmLiveOutlookVerification -and $Mode -cin @('Archive','Resume')){
+        $failure=[string]$_.Exception.Message
+        $transientStatus=if($failure -cin @('ARCH8c8 selection incomplete; fresh selection required.','ARCH8c8 selection collection unavailable.','ARCH6 candidate selection incomplete; no automatic exhaustion or new Move.')){'SelectionIncomplete'}
+            elseif($failure -cin @('ARCH7b running Outlook is not registered in ROT; no activation attempted.','ARCH7b existing Outlook profile unavailable; no Logon attempted.','ARCH7b Outlook process identity changed; preserve pending, never restart Outlook.','Outlook MAPI namespace is unavailable.')){'OutlookUnavailable'}
+        if($transientStatus){
+            [pscustomobject]@{Schema='2.6.5-ARCH8c8.Transient.1';Status=$transientStatus;ProductionReady=$false}
+            return
+        }
+    }
     exit 1
 }
 finally {

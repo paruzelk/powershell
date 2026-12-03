@@ -27,7 +27,14 @@ try{
         exit 0
     }
     if($ConfirmDevGpoArchive){
-        $decision=Wait-OPAARCH8bOutlook -MaxWaitIntervals ($OutlookWaitMinutes*4) -Probe {Get-OPAARCH8bReadyDecision -GroupSid $ArchiveGroupSid} -Delay {Start-Sleep -Seconds 15}
+        if($AutoDevMaxBatches -eq 0){
+            # Continuous group Auto has no initial 20-minute Outlook launch
+            # deadline. The main dispatcher holds the per-user mutex while waiting.
+            $decision=Get-OPAARCH8bRuntimeDecision -GroupSid $ArchiveGroupSid
+            if($decision.ExitCode -eq 40){$decision=[pscustomobject]@{ExitCode=0;MayInvokeAuto=$true}}
+        }else{
+            $decision=Wait-OPAARCH8bOutlook -MaxWaitIntervals ($OutlookWaitMinutes*4) -Probe {Get-OPAARCH8bReadyDecision -GroupSid $ArchiveGroupSid} -Delay {Start-Sleep -Seconds 15}
+        }
     }else{$decision=Get-OPAARCH7gRuntimeDecision -ExpectedSid $ExpectedUserSid}
     if(-not $decision.MayInvokeAuto){exit $decision.ExitCode}
     # Main rechecks attach-only ROT and holds existing per-user dispatcher

@@ -12,6 +12,7 @@
     "AutoWorkerEnabled": false
   },
   "Highlights": [
+    "ARCH8c8 DEV: continuous run decision, recovery of zero-plan interrupted selection, transient backoff; 5019 expected tests.",
     "ARCH8c7 DEV: bounded retry of temporary pre-Move folder and COM read deferrals; 5014 expected tests.",
     "ARCH8c6a DEV: historical all-empty read diagnosis and new pre-Move deferral; 5010 expected tests.",
     "ARCH8c6 DEV: real provider folder names and historical Held recheck; 5008 expected tests.",
@@ -141,7 +142,7 @@
     "BW4k7v2aRealOutlookProviderBehaviorVerified": false,
     "BW4k7v2aProductionWorkerEnabled": false,
     "ExpectedTestContainers": 168,
-    "ExpectedPesterTests": 5014,
+    "ExpectedPesterTests": 5019,
     "ControlledJournalResolutionOptIn": true,
     "BoundedWorkerCanaryDevOptIn": true,
     "BoundedWorkerCanaryReadOnly": true,
