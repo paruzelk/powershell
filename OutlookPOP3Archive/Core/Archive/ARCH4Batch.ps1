@@ -428,6 +428,23 @@ function Complete-OPAARCH6InterruptedBatch {
     return $r
 }
 
+# ARCH8e1 metrics are diagnostic only: never part of a Move or recovery proof.
+function New-OPAARCH8eMetrics {
+    [CmdletBinding()]
+    param()
+    return [ordered]@{FolderDiscoveryTicks=0L;DeferredHistoryTicks=0L;IndexPreparationTicks=0L;SelectionTicks=0L;ItemOpenTicks=0L;DestinationResolveTicks=0L;SemanticWitnessTicks=0L;IntentWriteTicks=0L;MoveTicks=0L;ReceiptWriteTicks=0L;MoveLoopTicks=0L;SourceVerificationTicks=0L;ArchiveVerificationTicks=0L;VerificationTotalTicks=0L;CommitTicks=0L;MoveCalls=0;MoveReturns=0;SourceItemsVisited=0}
+}
+function ConvertTo-OPAARCH8eMetrics {
+    [CmdletBinding()]
+    param([System.Collections.IDictionary]$Metrics,[long]$TotalTicks,[string]$Mode,[string]$TransactionId,[bool]$Completed)
+    $row=[ordered]@{Schema='2.6.5-ARCH8e1.Performance.1';Mode=$Mode;TransactionId=$TransactionId;Completed=$Completed;TotalMs=[math]::Round(1000.0*$TotalTicks/[Diagnostics.Stopwatch]::Frequency,3)}
+    foreach($key in $Metrics.Keys){
+        if($key -clike '*Ticks'){
+            $row[($key.Substring(0,$key.Length-5)+'Ms')]=[math]::Round(1000.0*[long]$Metrics[$key]/[Diagnostics.Stopwatch]::Frequency,3)
+        }else{$row[$key]=$Metrics[$key]}
+    }
+    return [pscustomobject]$row
+}
 function Invoke-OPAARCH4Batch {
     [CmdletBinding()]
     param([Parameter(Mandatory=$true)][ValidateSet('Archive','Resume')][string]$Mode,
@@ -457,6 +474,9 @@ function Invoke-OPAARCH4Batch {
     if(-not $storeId -or $accounts.Count -ne 1 -or [string]$Session.Namespace.CurrentProfileName -ne [string]$Discovery.Profile){
         throw 'ARCH4 live POP3 account/profile/store identity failed.'
     }
+    $arch8eWorkerStart=[Diagnostics.Stopwatch]::GetTimestamp()
+    $arch8eMetrics=$null;$arch8eCompleted=$false;$arch8eTransactionId=$TransactionId
+    if($ConfirmDevLongArchive){$arch8eMetrics=New-OPAARCH8eMetrics}
     $folders=@(Get-OPAPop3SourceFolders -StoreHandle $s.StoreHandle -IncludeEmptyFolders:($Mode -eq 'Resume' -or @($IncludeFolderPath | Where-Object {$_}).Count -gt 0) -IncludeRootForVerification:($Mode -eq 'Resume') -IncludeRootMail:$IncludeRootMail)
     if($folders.Count -eq 0){
         if($Mode -eq 'Archive' -and $ARCH5Batch -and @($IncludeFolderPath | Where-Object {$_}).Count -eq 0){
@@ -476,6 +496,7 @@ function Invoke-OPAARCH4Batch {
         foreach($f in $folders){Write-Host ('  '+[string]$f.FolderPath)}
     }
     foreach($f in $folders){if([string]$f.StoreID -ine $storeId){throw 'ARCH4 foreign source folder.'}}
+    if($null -ne $arch8eMetrics){$arch8eMetrics.FolderDiscoveryTicks=[Diagnostics.Stopwatch]::GetTimestamp()-$arch8eWorkerStart}
     $dir=Join-Path ([IO.Path]::GetDirectoryName($source)) 'OutlookPOP3Archive-Transactions'
     [void][IO.Directory]::CreateDirectory($dir)
     if(([IO.File]::GetAttributes($dir) -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'ARCH4 transaction directory redirected.'}
@@ -499,13 +520,15 @@ function Invoke-OPAARCH4Batch {
                 return [pscustomobject]@{Status='DeferredImportCompleted';TransactionId=$ImportDeferredTransaction;Deferred=[int]$n;ProductionReady=$false}
             }
             $deferredIds=@();$deferredRetryIds=@()
+            $arch8ePhaseStart=[Diagnostics.Stopwatch]::GetTimestamp()
             if($ARCH6DeferredPolicy){
                 if($ConfirmDevLongArchive){
                     $retryPlan=Get-OPAARCH6DeferredIds -SourcePst $source -SourceStoreId $storeId -ProfileName ([string]$Discovery.Profile) -Directory $dir -IncludeRetryPlan
                     $deferredIds=@($retryPlan.ExcludedIds);$deferredRetryIds=@($retryPlan.RetryIds)
                 }else{$deferredIds=@(Get-OPAARCH6DeferredIds -SourcePst $source -SourceStoreId $storeId -ProfileName ([string]$Discovery.Profile) -Directory $dir)}
             }
-            if($folders.Count -eq 0){return [pscustomobject]@{Schema='2.6.5-ARCH4.Status.1';Status='NoEligibleFolders';SourcePst=$source;RestartRequired=$false;AutomaticMoveRetryAllowed=$false;ProductionReady=$false}}
+            if($null -ne $arch8eMetrics){$arch8eMetrics.DeferredHistoryTicks=[Diagnostics.Stopwatch]::GetTimestamp()-$arch8ePhaseStart}
+            if($folders.Count -eq 0){$arch8eCompleted=$true;return [pscustomobject]@{Schema='2.6.5-ARCH4.Status.1';Status='NoEligibleFolders';SourcePst=$source;RestartRequired=$false;AutomaticMoveRetryAllowed=$false;ProductionReady=$false}}
             # Check existing archive paths before the original destination planner can mount one.
             foreach($part in @(Get-OPAArchivePstPartsOnDiskAll -SourcePst $source)){
                 $path=[string]$part.Path
@@ -517,6 +540,7 @@ function Invoke-OPAARCH4Batch {
             }
             $cutoff=Get-OPAArchiveCutoff -OlderThanMonths $OlderThanMonths
             $tx=New-OPAArchiveTransaction -SourcePst $source -ArchivePst '' -Limit $Limit -ArchiveGrouping $ArchiveGrouping -OlderThanMonths $OlderThanMonths -ArchiveCutoff $cutoff -AccountEmail ([string]$s.AccountEmail) -DurabilityMode Safe
+            $arch8eTransactionId=$tx.TransactionId
             $pendingRecord=[pscustomobject]@{Schema='2.6.5-ARCH4.Pending.1';TransactionId=$tx.TransactionId;SourcePst=$source;SourceStoreId=$storeId;Profile=[string]$Discovery.Profile;MoveProcessId=$proc.Id;MoveProcessStartUtcTicks=$proc.StartUtcTicks;DeferredPolicy=[bool]$ARCH6DeferredPolicy}
             if($ConfirmLiveOutlookVerification){
                 $pendingRecord | Add-Member -NotePropertyMembers @{VerificationPolicy='ARCH7bFreshWorkerSameOutlook';MoveWorkerId=$worker.Id;MoveWorkerStartUtcTicks=$worker.StartUtcTicks;MoveWorkerSessionId=$worker.SessionId}
@@ -524,7 +548,7 @@ function Invoke-OPAARCH4Batch {
             }
             Write-OPAARCH4Pending -Path $pending -Record $pendingRecord
             Save-OPAArchiveTransaction -Transaction $tx -Status Running -Step 'ARCH4 Batch Started' -WriteCheckpoint
-            $moved=Move-OPAItemsWithLimit -Namespace $Session.Namespace -SourceFolders $folders -Transaction $tx -Limit $Limit -ArchiveGrouping $ArchiveGrouping -OlderThanCutoff $cutoff -MaxArchivePstSizeGB $MaxArchivePstSizeGB -SafetyMarginGB $SafetyMarginGB -ARCH4Batch -ARCH5Batch:$ARCH5Batch -ConfirmComplexAttachments:$ConfirmComplexAttachments -ARCH6DeferredPolicy:$ARCH6DeferredPolicy -DeferredEntryIds $deferredIds -DeferredRetryEntryIds $deferredRetryIds -ConfirmDevLongArchive:$ConfirmDevLongArchive -ARCH7dInterruptAfterReturned $ARCH7dInterruptAfterReturned
+            $moved=Move-OPAItemsWithLimit -Namespace $Session.Namespace -SourceFolders $folders -Transaction $tx -Limit $Limit -ArchiveGrouping $ArchiveGrouping -OlderThanCutoff $cutoff -MaxArchivePstSizeGB $MaxArchivePstSizeGB -SafetyMarginGB $SafetyMarginGB -ARCH4Batch -ARCH5Batch:$ARCH5Batch -ConfirmComplexAttachments:$ConfirmComplexAttachments -ARCH6DeferredPolicy:$ARCH6DeferredPolicy -DeferredEntryIds $deferredIds -DeferredRetryEntryIds $deferredRetryIds -ConfirmDevLongArchive:$ConfirmDevLongArchive -ARCH7dInterruptAfterReturned $ARCH7dInterruptAfterReturned -ARCH8eMetrics $arch8eMetrics
             Save-OPAArchiveTransaction -Transaction $tx -Status Running -Step 'ARCH4 Awaiting Restart' -WriteCheckpoint
             Sync-OPAStepJournalStreams
             $state=Get-OPAARCH4ReturnedFromDisk -Transaction $tx -SourceStoreId $storeId
@@ -534,6 +558,7 @@ function Invoke-OPAARCH4Batch {
                 $completed=Complete-OPAARCH5aZeroMoveBatch -Transaction $tx -State $state -SourceStoreId $storeId
                 if($ARCH6DeferredPolicy){$n=Save-OPAARCH6DeferredEvidence -Transaction $tx -SourceStoreId $storeId -ProfileName ([string]$Discovery.Profile);$completed | Add-Member -NotePropertyName DeferredRecorded -NotePropertyValue ([int]$n)}
                 [IO.File]::Delete($pending)
+                $arch8eCompleted=$true
                 return $completed
             }
             $returned=[pscustomobject]@{Schema='2.6.5-ARCH4.Returned.1';Status='BatchReturnedRestartAndResumeRequired';TransactionId=$tx.TransactionId;Planned=$state.Planned;Returned=$state.Returned;NotMoved=($state.Planned-$state.Returned);OutlookProcessId=$proc.Id;SkipReasons=@($tx.State.SkippedItems | Group-Object Reason | ForEach-Object {[pscustomobject]@{Reason=$_.Name;Count=$_.Count}});SkippedItems=@($tx.State.SkippedItems);SkipDetailsTruncated=([int]$tx.State.Skipped -gt @($tx.State.SkippedItems).Count);OriginalIndexWritten=$false;AutomaticMoveRetryAllowed=$false;ProductionReady=$false}
@@ -541,6 +566,7 @@ function Invoke-OPAARCH4Batch {
                 $returned.Status='BatchReturnedFreshWorkerResumeRequired'
                 $returned | Add-Member -NotePropertyMembers @{VerificationPolicy=$pendingRecord.VerificationPolicy;MoveWorkerId=$worker.Id;MoveWorkerStartUtcTicks=$worker.StartUtcTicks;OutlookProcessStartUtcTicks=$proc.StartUtcTicks;OutlookRestartRequired=$false}
             }
+            $arch8eCompleted=$true
             return $returned
         }
         if(-not [IO.File]::Exists($pending)){
@@ -592,11 +618,14 @@ function Invoke-OPAARCH4Batch {
             $stores+=$found[0]
         }
         # Check absence across all eligible source folders, not a fixed inbox count.
+        $arch8ePhaseStart=[Diagnostics.Stopwatch]::GetTimestamp()
         if($RecoverLiveInterrupted -and $state.Returned -eq 0){
             $result=[pscustomobject]@{Verified=$true;EntryIdsVerified=$true;SemanticWitnessRequired=$true;AllRequiredOriginalSemanticWitnessesPresent=$true;ExpectedMoved=0;ExpectedEntryIdsChecked=0;MissingEntryIds=@();WarningEntryIds=@()}
         }else{
-        $result=Test-OPAArchiveMoves -Namespace $Session.Namespace -SourceFolder $folders -ArchiveStores $stores -ExpectedMoved $state.Returned -ExpectedMoves @($state.Rows) -RequireSemanticWitness -RequireSourceAbsentAcrossFolders -BoundedSourceIdMemory:$ARCH5Batch -AllowDirectItemHold:$ConfirmDevLongArchive
+        $result=Test-OPAArchiveMoves -Namespace $Session.Namespace -SourceFolder $folders -ArchiveStores $stores -ExpectedMoved $state.Returned -ExpectedMoves @($state.Rows) -RequireSemanticWitness -RequireSourceAbsentAcrossFolders -BoundedSourceIdMemory:$ARCH5Batch -AllowDirectItemHold:$ConfirmDevLongArchive -ARCH8eMetrics $arch8eMetrics
         }
+        if($null -ne $arch8eMetrics){$arch8eMetrics.VerificationTotalTicks=[Diagnostics.Stopwatch]::GetTimestamp()-$arch8ePhaseStart}
+        $arch8ePhaseStart=[Diagnostics.Stopwatch]::GetTimestamp()
         if($ARCH5Batch){
             foreach($r in @($state.Rows)){
                 if([string]$r.SourceSemanticWitness.Schema -cin @('2.6.5-ARCH5.MailSemanticWitness.2','2.6.5-ARCH5a.MailSemanticWitness.3')){
@@ -624,6 +653,8 @@ function Invoke-OPAARCH4Batch {
             [IO.File]::Delete($pending)
             if([IO.File]::Exists($pending)){throw 'ARCH7c pending marker remains.'}
             $completed | Add-Member -NotePropertyMembers @{PendingCleared=$true;OriginalOutlookProcessId=$p.MoveProcessId;OutlookProcessId=$proc.Id;OutlookProcessStartUtcTicks=$proc.StartUtcTicks;MoveWorkerId=$p.MoveWorkerId;VerifyWorkerId=$worker.Id;OutlookRestartRequired=$false;NaturalOutlookRestart=([long]$proc.StartUtcTicks -ne [long]$p.MoveProcessStartUtcTicks);SelectionInterrupted=(-not $state.AwaitingRestart)}
+            if($null -ne $arch8eMetrics){$arch8eMetrics.CommitTicks=[Diagnostics.Stopwatch]::GetTimestamp()-$arch8ePhaseStart}
+            $arch8eCompleted=$true
             return $completed
         }
         if($RecoverInterrupted){
@@ -652,6 +683,18 @@ function Invoke-OPAARCH4Batch {
             if([IO.File]::Exists($pending)){throw 'ARCH7b pending marker remains.'}
             $completed | Add-Member -NotePropertyName PendingCleared -NotePropertyValue $true
         }
+        if($null -ne $arch8eMetrics){$arch8eMetrics.CommitTicks=[Diagnostics.Stopwatch]::GetTimestamp()-$arch8ePhaseStart}
+        $arch8eCompleted=$true
         return $completed
-    } finally { $lease.Dispose() }
+    } finally {
+        $lease.Dispose()
+        if($null -ne $arch8eMetrics){
+            try{
+                $arch8eRow=ConvertTo-OPAARCH8eMetrics -Metrics $arch8eMetrics -TotalTicks ([Diagnostics.Stopwatch]::GetTimestamp()-$arch8eWorkerStart) -Mode $Mode -TransactionId $arch8eTransactionId -Completed $arch8eCompleted
+                Write-Host ('ARCH8e1 PERFORMANCE '+(ConvertTo-Json -InputObject $arch8eRow -Compress))
+            }catch{
+                # Telemetry failure is never an archive failure.
+            }
+        }
+    }
 }

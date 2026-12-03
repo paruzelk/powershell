@@ -1991,3 +1991,44 @@ Describe 'ARCH8c8 continuous stop policy' {
         Test-OPAARCH8c8TransientResponse -Worker $worker | Should -BeFalse
     }
 }
+ 
+Describe 'ARCH8e1 aggregate diagnostic timing' {
+    It 'creates independent zeroed per-worker metrics' {
+        $a=New-OPAARCH8eMetrics
+        $b=New-OPAARCH8eMetrics
+        $a.MoveCalls++
+        $a.MoveTicks=123L
+        $b.MoveCalls | Should -Be 0
+        $b.MoveTicks | Should -Be 0
+        $b.SourceItemsVisited | Should -Be 0
+    }
+    It 'converts stopwatch ticks to milliseconds and preserves counters and incomplete status' {
+        $m=New-OPAARCH8eMetrics
+        $m.MoveTicks=[Diagnostics.Stopwatch]::Frequency
+        $m.MoveCalls=2
+        $m.MoveReturns=1
+        $m.SourceItemsVisited=500
+        $r=ConvertTo-OPAARCH8eMetrics -Metrics $m -TotalTicks (2*[Diagnostics.Stopwatch]::Frequency) -Mode Archive -TransactionId 'fixture' -Completed $false
+        $r.Schema | Should -BeExactly '2.6.5-ARCH8e1.Performance.1'
+        $r.MoveMs | Should -Be 1000
+        $r.TotalMs | Should -Be 2000
+        $r.MoveCalls | Should -Be 2
+        $r.MoveReturns | Should -Be 1
+        $r.SourceItemsVisited | Should -Be 500
+        $r.Completed | Should -BeFalse
+        $m.MoveTicks | Should -Be ([Diagnostics.Stopwatch]::Frequency)
+    }
+    It 'keeps profiling optional and emits no per-message telemetry files' {
+        $mover=Get-Command Move-OPAItemsWithLimit
+        $verifier=Get-Command Test-OPAArchiveMoves
+        $mover.Parameters.ContainsKey('ARCH8eMetrics') | Should -BeTrue
+        $verifier.Parameters.ContainsKey('ARCH8eMetrics') | Should -BeTrue
+        $r=ConvertTo-OPAARCH8eMetrics -Metrics (New-OPAARCH8eMetrics) -TotalTicks 0 -Mode Resume -TransactionId 'fixture' -Completed $true
+        $r.SelectionMs | Should -Be 0
+        $r.SourceVerificationMs | Should -Be 0
+        $r.ArchiveVerificationMs | Should -Be 0
+        $r.Completed | Should -BeTrue
+        $r.PSObject.Properties.Name | Should -Not -Contain 'Subject'
+        $r.PSObject.Properties.Name | Should -Not -Contain 'Body'
+    }
+}

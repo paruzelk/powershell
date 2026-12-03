@@ -262,6 +262,7 @@ function Test-OPAArchiveMoves {
         [switch]$RequireSourceAbsentAcrossFolders,
         [switch]$BoundedSourceIdMemory,
         [switch]$AllowDirectItemHold,
+        [System.Collections.IDictionary]$ARCH8eMetrics,
         # Kept as optional legacy parameters; FIX9 callers must pass ExpectedMoves.
         [string[]]$ExpectedEntryIds=@(),
         [string[]]$ExpectedArchiveEntryIds=@(),
@@ -301,6 +302,7 @@ function Test-OPAArchiveMoves {
     # Still enumerate every item in every observed folder; no negative lookup shortcut.
     # Observe the source folders, rather than deriving remaining count as
     # 'SourceItemsBefore - ExpectedMoved'. One source folder is traversed once.
+    $arch8eVerifyTick=[Diagnostics.Stopwatch]::GetTimestamp()
     foreach ($sf in @($SourceFolder)) {
         if ($null -eq $sf) { continue }
         $path = [string]$sf.FolderPath
@@ -317,6 +319,7 @@ function Test-OPAArchiveMoves {
                 $probe = $null
                 try {
                     $probe = $items.Item($i)
+                    if($null -ne $ARCH8eMetrics){$ARCH8eMetrics.SourceItemsVisited++}
                     if ($null -ne $probe -and $probe.EntryID) {
                         $probeId=[string]$probe.EntryID
                         if(-not $BoundedSourceIdMemory -or $seenSource.Contains($probeId)){[void]$ids.Add($probeId)}
@@ -344,6 +347,8 @@ function Test-OPAArchiveMoves {
         }
     }
 
+    if($null -ne $ARCH8eMetrics){$ARCH8eMetrics.SourceVerificationTicks=[Diagnostics.Stopwatch]::GetTimestamp()-$arch8eVerifyTick}
+    $arch8eVerifyTick=[Diagnostics.Stopwatch]::GetTimestamp()
     $stores = @()
     if ($ArchiveStore) { $stores += $ArchiveStore }
     $stores += @($ArchiveStores)
@@ -466,6 +471,7 @@ function Test-OPAArchiveMoves {
         foreach ($key in @($targetFolders.Keys)) { Release-OPAComObject -Object $targetFolders[$key] }
         foreach ($r in $targetRoots.ToArray()) { Release-OPAComObject -Object $r }
     }
+    if($null -ne $ARCH8eMetrics){$ARCH8eMetrics.ArchiveVerificationTicks=[Diagnostics.Stopwatch]::GetTimestamp()-$arch8eVerifyTick}
     $targetCount = 0
     foreach ($v in @($targets.Values)) { $targetCount += [int]$v }
     [pscustomobject]@{

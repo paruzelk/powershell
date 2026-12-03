@@ -668,6 +668,7 @@ function Move-OPAItemsWithLimit {
         [switch]$ConfirmDevLongArchive,
         [string[]]$DeferredEntryIds,
         [string[]]$DeferredRetryEntryIds,
+        [System.Collections.IDictionary]$ARCH8eMetrics,
         [ValidateRange(0,9)][int]$ARCH7dInterruptAfterReturned=0
     )
     if($ARCH7dInterruptAfterReturned -gt 0 -and (-not $ARCH4Batch -or -not $ARCH5Batch -or -not $ARCH6DeferredPolicy -or $Resume -or $Limit -gt 10 -or $Limit -le $ARCH7dInterruptAfterReturned)){throw 'ARCH7d invalid controlled interruption scope.'}
@@ -750,6 +751,7 @@ function Move-OPAItemsWithLimit {
         [void](Assert-OPA265ARCH2aNoUnresolvedMove -Transaction $Transaction -JournalSteps $journalSteps)
     }
 
+    $arch8eTick=[Diagnostics.Stopwatch]::GetTimestamp()
     # --- Shared duplicate index (one physical file per source directory) ---
     $allIndexes = @{}
     $sharedIndex = $null
@@ -837,6 +839,8 @@ function Move-OPAItemsWithLimit {
         $Transaction.State.Executed = $doneSet.Count
     }
     else {
+        if($null -ne $ARCH8eMetrics){$ARCH8eMetrics.IndexPreparationTicks=[Diagnostics.Stopwatch]::GetTimestamp()-$arch8eTick}
+        $arch8eTick=[Diagnostics.Stopwatch]::GetTimestamp()
         $candidateRows = New-Object System.Collections.Generic.List[object]
         $selectionIncomplete=$false
         foreach ($folder in $sourceFolders) {
@@ -910,6 +914,7 @@ function Move-OPAItemsWithLimit {
         Set-OPAArchiveTransactionCount -Transaction $Transaction -Planned $candidates.Count -Executed 0 -Verified 0
         # 'Planned' always rewrites the checkpoint (PlannedItems must be durable).
         Save-OPAArchiveTransaction -Transaction $Transaction -Status 'Planned' -Step 'Candidates' -Message ("Selected {0} oldest non-duplicate items across {1} folders" -f $candidates.Count,$sourceFolders.Count)
+        if($null -ne $ARCH8eMetrics){$ARCH8eMetrics.SelectionTicks=[Diagnostics.Stopwatch]::GetTimestamp()-$arch8eTick}
     }
 
     $executed = [int]$Transaction.State.Executed
@@ -962,6 +967,7 @@ function Move-OPAItemsWithLimit {
         $itemLocalRead=$true
         $arch3dOperation=$null; $arch3dDestinationPath=''; $arch3dTargetFolder=''; $arch3dWitnessSha=''
         try {
+            $arch8eTick=[Diagnostics.Stopwatch]::GetTimestamp()
             try { $item = Get-OPAItemByEntryIdFromSourceFolder -Namespace $Namespace -SourceFolder $source -EntryId ([string]$candidate.EntryId) }
             catch {
                 if ($Resume) {
@@ -1011,6 +1017,7 @@ function Move-OPAItemsWithLimit {
                 Assert-OPAARCH4Candidate -Item $item -SourceFolder $source -Candidate $candidate -Cutoff $OlderThanCutoff
                 $itemSize=[long]$item.Size
             }
+            if($null -ne $ARCH8eMetrics){$ARCH8eMetrics.ItemOpenTicks += [Diagnostics.Stopwatch]::GetTimestamp()-$arch8eTick}
             $itemLocalRead=$false
             if($ARCH3lSyntheticPart2Boundary){
                 [void](Assert-OPA265ARCH3lSyntheticPart2 -Scope $arch3dScope -Transaction $Transaction -Candidate $candidate -ExistingArchiveParts @($existingArchivePaths) -Stage BeforeDestination)
@@ -1021,6 +1028,7 @@ function Move-OPAItemsWithLimit {
                 $arch3dOperation=Get-OPA265ARCH3dOperationIdentity -Scope $arch3dScope -Candidate $candidate -ArchiveGrouping $ArchiveGrouping
                 [void](Write-OPA265ARCH3dSyntheticBoundary -Operation $arch3dOperation -Stage PrepareIntent)
             }
+            $arch8eTick=[Diagnostics.Stopwatch]::GetTimestamp()
             $dest = $null
             $arch8c6FolderArgs=@{}
             if($folderPath -match '%[0-9a-fA-F]{2}'){$arch8c6FolderArgs.SourceFolderObject=$source}
@@ -1061,6 +1069,8 @@ function Move-OPAItemsWithLimit {
                 continue
             }
 
+            if($null -ne $ARCH8eMetrics){$ARCH8eMetrics.DestinationResolveTicks += [Diagnostics.Stopwatch]::GetTimestamp()-$arch8eTick}
+            $arch8eTick=[Diagnostics.Stopwatch]::GetTimestamp()
             # ARCH2b: persist the exact ALREADY-SAVED source message user
             # content (including by-value attachment BYTE SHA256) before
             # the one-shot COM call. An inability to capture is a hard stop.
@@ -1089,6 +1099,8 @@ function Move-OPAItemsWithLimit {
                 [void](Write-OPA265ARCH3dSyntheticBoundary -Operation $arch3dOperation -Stage SourceWitnessAnchored -ArchivePst $arch3dDestinationPath -TargetFolderPath $arch3dTargetFolder -WitnessSha256 $arch3dWitnessSha)
             }
             $semanticPreflightBlocked = $false
+            if($null -ne $ARCH8eMetrics){$ARCH8eMetrics.SemanticWitnessTicks += [Diagnostics.Stopwatch]::GetTimestamp()-$arch8eTick}
+            $arch8eTick=[Diagnostics.Stopwatch]::GetTimestamp()
 
             # ARCH2a: claim before any possible Outlook provider mutation.
             # The checkpoint plus explicit Flush(true) are the last durability
@@ -1105,9 +1117,19 @@ function Move-OPAItemsWithLimit {
                 [void](Write-OPA265ARCH3dSyntheticBoundary -Operation $arch3dOperation -Stage MoveClaimed -ArchivePst $arch3dDestinationPath -TargetFolderPath $arch3dTargetFolder -WitnessSha256 $arch3dWitnessSha)
             }
 
+            if($null -ne $ARCH8eMetrics){
+                $ARCH8eMetrics.IntentWriteTicks += [Diagnostics.Stopwatch]::GetTimestamp()-$arch8eTick
+                $ARCH8eMetrics.MoveCalls++
+            }
+            $arch8eTick=[Diagnostics.Stopwatch]::GetTimestamp()
             try {
                 $moved = $item.Move($dest.Folder)
                 $moveCompleted = $true
+                if($null -ne $ARCH8eMetrics){
+                    $ARCH8eMetrics.MoveReturns++
+                    $ARCH8eMetrics.MoveTicks += [Diagnostics.Stopwatch]::GetTimestamp()-$arch8eTick
+                }
+                $arch8eTick=[Diagnostics.Stopwatch]::GetTimestamp()
             }
             catch {
                 # ARCH2a: an Outlook COM exception cannot establish whether
@@ -1159,6 +1181,7 @@ function Move-OPAItemsWithLimit {
                 if((Get-OPAArchivePostMoveCapacityAction -PhysicalSizeBytes $physical -MaxArchivePstSizeGB $MaxArchivePstSizeGB -SafetyMarginGB $SafetyMarginGB) -eq 'HardLimitExceeded'){
                     throw 'ARCH4 archive hard limit exceeded after returned Move; reconcile before new batch.'
                 }
+                if($null -ne $ARCH8eMetrics){$ARCH8eMetrics.ReceiptWriteTicks += [Diagnostics.Stopwatch]::GetTimestamp()-$arch8eTick}
                 if($ARCH7dInterruptAfterReturned -gt 0 -and $executed -eq $ARCH7dInterruptAfterReturned){
                     Sync-OPAStepJournalStreams
                     throw 'ARCH7d controlled interruption after durable paired receipt; exit worker, recover only.'
@@ -1268,6 +1291,7 @@ function Move-OPAItemsWithLimit {
         }
     }
 
+    if($null -ne $ARCH8eMetrics){$ARCH8eMetrics.MoveLoopTicks=$batchClock.ElapsedTicks}
     if($ARCH5Batch){Write-Progress -Id 50 -Activity 'Архивация почты' -Completed}
     # Final durability boundary before verification.
     Sync-OPAStepJournalStreams
