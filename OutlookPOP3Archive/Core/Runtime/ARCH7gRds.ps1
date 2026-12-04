@@ -132,18 +132,19 @@ function Get-OPAARCH8bReadyDecision {
     if(-not $decision.MayInvokeAuto){return $decision}
     # Outlook can exist before the active object/profile is ready. This probe
     # uses ROT only, never creates Outlook or switches a profile.
-    $app=$null;$ns=$null
+    $app=$null;$ns=$null;$rotFailure='OutlookProfileNotReady';$rotHResult=0
     try{
         $app=[Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application')
         $ns=$app.GetNamespace('MAPI')
         if(-not [string]::IsNullOrWhiteSpace([string]$ns.CurrentProfileName)){return $decision}
     }catch [Runtime.InteropServices.COMException] {
         # Only before the dispatcher is entered; no Move or pending state touched.
+        $rotFailure='OutlookRotUnavailable';$rotHResult=$_.Exception.HResult
     }finally{
         if($null -ne $ns){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($ns)}
         if($null -ne $app){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($app)}
     }
-    return [pscustomobject]@{Status='OutlookNotReady';ExitCode=40;MayInvokeAuto=$false}
+    return [pscustomobject]@{Status='OutlookNotReady';ExitCode=40;MayInvokeAuto=$false;ReadinessReason=$rotFailure;HResult=$rotHResult}
 }
 function Wait-OPAARCH8bOutlook {
     [CmdletBinding()]

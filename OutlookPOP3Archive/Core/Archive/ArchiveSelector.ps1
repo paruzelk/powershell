@@ -324,11 +324,11 @@ function Get-OPAArchiveCandidates {
 function Get-OPAARCH8e5aRankedFolderRows {
     [CmdletBinding()]
     param([object]$Folder,[int]$Limit,[System.Collections.Generic.HashSet[string]]$ExcludeSet,
-          [object]$OlderThanCutoff,[switch]$PreferSentOn)
+          [object]$OlderThanCutoff,[switch]$PreferSentOn,[object]$Namespace)
     $table=$null;$columns=$null;$column=$null
     $seen=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $rows=New-Object 'System.Collections.Generic.List[object]'
-    $visited=0;$blocks=0
+    $visited=0;$blocks=0;$exceptional=0
     try{
         $items=$Folder.Items
         $count=$items.Count
@@ -358,18 +358,30 @@ function Get-OPAARCH8e5aRankedFolderRows {
                 $id=$block.GetValue($i,$col);$visited++
                 if($id -isnot [string] -or [string]::IsNullOrWhiteSpace($id) -or -not $seen.Add($id)){throw 'ARCH8e5a missing or duplicate EntryID.'}
                 if($null -ne $ExcludeSet -and $ExcludeSet.Contains($id)){continue}
-                # Custom classes and non-mail rows need the original Class test.
-                if($block.GetValue($i,$col+1) -cne 'IPM.Note'){throw 'ARCH8e5a nonstandard message class.'}
+                # ARCH8e5ab1: unusual rows need a live Class/date check, not
+                # an assumption that every custom message class is non-mail.
+                $ordinary=($block.GetValue($i,$col+1) -ceq 'IPM.Note')
                 $date=$block.GetValue($i,$col+2)
-                # Explicit built-in date columns use local time. Do not guess
-                # at provider sentinel values or emulate fallback dates.
-                if($date -isnot [datetime] -or $date -le [datetime]::MinValue -or $date.Year -ge 4500){throw 'ARCH8e5a invalid primary date.'}
+                $validDate=($date -is [datetime] -and $date -gt [datetime]::MinValue -and $date.Year -lt 4500)
+                if(-not $ordinary -or -not $validDate){
+                    if($null -eq $Namespace){
+                        if(-not $ordinary){throw 'ARCH8e5a nonstandard message class.'}
+                        throw 'ARCH8e5a invalid primary date.'
+                    }
+                    $exceptional++
+                    # Bound exceptional COM work. Discard the partial table
+                    # result and fall back to the full selector if exceeded.
+                    if($exceptional -gt 128){throw 'ARCH8e5ab1 exceptional row budget exceeded.'}
+                    $live=Get-OPAARCH8e5ab1ExceptionalRow -Namespace $Namespace -EntryId $id -FolderId $folderId -StoreId $storeId -FolderPath $path -PreferSentOn:$PreferSentOn
+                    if(-not $live.IsMail){continue}
+                    $date=$live.Date
+                }
                 if($null -ne $OlderThanCutoff -and $date -ge [datetime]$OlderThanCutoff){continue}
                 [void]$rows.Add([pscustomobject]@{EntryID=$id;ArchiveDate=$date;SourceFolderPath=$path;ARCH8e5aTableRow=$true;FolderId=$folderId;StoreId=$storeId;PreferSentOn=[bool]$PreferSentOn})
             }
         }
         if($visited -ne $count -or $seen.Count -ne $count -or [int]$items.Count -ne $count -or [int]$table.GetRowCount() -ne $count -or [string]$Folder.FolderPath -cne $path -or [string]$Folder.EntryID -ine $folderId -or [string]$Folder.StoreID -ine $storeId){throw 'ARCH8e5a incomplete or changed folder table.'}
-        return [pscustomobject]@{Candidates=@($rows | Sort-Object ArchiveDate,EntryID | Select-Object -First $Limit);Rows=$visited;Blocks=$blocks}
+        return [pscustomobject]@{Candidates=@($rows | Sort-Object ArchiveDate,EntryID | Select-Object -First $Limit);Rows=$visited;Blocks=$blocks;ExceptionalRows=$exceptional}
     }finally{
         Release-OPAComObject -Object $column
         Release-OPAComObject -Object $columns
@@ -404,4 +416,35 @@ function ConvertTo-OPAARCH8e5aLiveCandidate {
         Release-OPAComObject -Object $parent
         Release-OPAComObject -Object $item
     }
+}
+
+function Get-OPAARCH8e5ab1ExceptionalRow {
+    [CmdletBinding()]
+    param([object]$Namespace,[string]$EntryId,[string]$FolderId,[string]$StoreId,[string]$FolderPath,[switch]$PreferSentOn)
+    $item=$null;$parent=$null
+    try{
+        $item=$Namespace.GetItemFromID($EntryId,$StoreId)
+        if($null -eq $item){throw 'ARCH8e5ab1 exceptional item unavailable.'}
+        $parent=$item.Parent
+        if([string]$item.EntryID -ine $EntryId -or $null -eq $parent -or [string]$parent.EntryID -ine $FolderId -or [string]$parent.StoreID -ine $StoreId -or [string]$parent.FolderPath -cne $FolderPath){throw 'ARCH8e5ab1 exceptional item identity changed.'}
+        $class=$item.Class
+        if($null -eq $class -or [int]$class -le 0){throw 'ARCH8e5ab1 exceptional item class unavailable.'}
+        if([int]$class -ne 43){return [pscustomobject]@{IsMail=$false;Date=$null}}
+        $date=Get-OPAArchiveItemDate -Item $item -PreferSentOn:$PreferSentOn
+        if($date -isnot [datetime] -or $date -le [datetime]::MinValue -or $date.Year -ge 4500){throw 'ARCH8e5ab1 exceptional mail date unavailable.'}
+        return [pscustomobject]@{IsMail=$true;Date=$date}
+    }finally{
+        Release-OPAComObject -Object $parent
+        Release-OPAComObject -Object $item
+    }
+}
+
+# Only fixed internal reason strings or exception type/HResult. No folder,
+# subject, sender, provider message or attachment name in this diagnostic.
+function Get-OPAARCH8e5ab1SelectionFailure {
+    [CmdletBinding()]
+    param([System.Exception]$Exception)
+    $reason='ProviderError'
+    if($Exception.Message -cmatch '^ARCH8e5(?:a|ab1) ([a-zA-Z0-9 .]+)$'){$reason=$Matches[1].TrimEnd('.')}
+    return [pscustomobject]@{Reason=$reason;ExceptionType=$Exception.GetType().FullName;HResult=$Exception.HResult}
 }

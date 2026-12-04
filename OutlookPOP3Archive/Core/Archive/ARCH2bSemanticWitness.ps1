@@ -150,7 +150,7 @@ function Get-OPAARCH5aEmbeddedProof {
           [Parameter(Mandatory=$true)][int]$MaxAttachmentCount,
           [Parameter(Mandatory=$true)][int]$Index,
           [Parameter(Mandatory=$true)][int]$Depth,
-          [Parameter(Mandatory=$true)][hashtable]$Budget)
+          [Parameter(Mandatory=$true)][hashtable]$Budget,[switch]$EmbeddedOnly)
     try{
         if($Depth -ge 4){throw 'Embedded message depth limit (4) exceeded.'}
         $session=$Mail.Application.Session
@@ -183,7 +183,7 @@ function Get-OPAARCH5aEmbeddedProof {
                 if($null -eq $child -or [int]$child.Class -ne 43){
                     throw 'Embedded item is not a readable MailItem.'
                 }
-                $w=Get-OPA265ARCH2bMailSemanticWitness -Mail $child -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -AllowComplexAttachments -MaxAttachmentBytes $MaxBytes -MaxAttachmentCount $MaxAttachmentCount -TemporaryDirectory $TemporaryDirectory -EmbeddedDepth ($Depth+1) -EmbeddedBudget $Budget
+                $w=Get-OPA265ARCH2bMailSemanticWitness -Mail $child -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -AllowComplexAttachments:(-not $EmbeddedOnly) -AllowEmbeddedMail:$EmbeddedOnly -MaxAttachmentBytes $MaxBytes -MaxAttachmentCount $MaxAttachmentCount -TemporaryDirectory $TemporaryDirectory -EmbeddedDepth ($Depth+1) -EmbeddedBudget $Budget
                 $digests+= Get-OPAARCH5aEmbeddedDigest -Witness $w
             }catch{
                 $readError=$_
@@ -229,6 +229,7 @@ function Get-OPA265ARCH2bAttachmentWitnesses {
         [ValidateRange(1024,1073741824)][int64]$MaxAttachmentBytes=268435456,
         [ValidateRange(1,256)][int]$MaxAttachmentCount=128,
         [switch]$AllowComplexAttachments,
+        [switch]$AllowEmbeddedMail,
         [switch]$ExtendedAttachmentWitness,
         [switch]$AllowLocalExportDeferral,
         [switch]$RecursiveEmbeddedWitness,
@@ -278,14 +279,15 @@ function Get-OPA265ARCH2bAttachmentWitnesses {
                 if($reportedSize -lt 0 -or $reportedSize -gt $MaxAttachmentBytes){
                     throw ('ARCH5 AttachmentSizeUnsupported: index='+$i+' type='+$type+' bytes='+$reportedSize+' limit='+$MaxAttachmentBytes)
                 }
-                if($type -ne 1 -and (-not $AllowComplexAttachments -or $type -notin @(5,6))){
+                $embeddedAllowed=($AllowEmbeddedMail -and $RecursiveEmbeddedWitness -and $type -eq 5)
+                if($type -ne 1 -and -not $embeddedAllowed -and (-not $AllowComplexAttachments -or $type -notin @(5,6))){
                     throw ('ARCH5 AttachmentTypeUnsupported: index='+$i+' type='+$type+' bytes='+$reportedSize)
                 }
             }
             $filename=[string]$attachment.FileName
             if($filename.Length -gt 1024){throw 'ARCH2b attachment name exceeds bound.'}
             if($RecursiveEmbeddedWitness -and $type -eq 5){
-                $proof=Get-OPAARCH5aEmbeddedProof -Attachment $attachment -Mail $Mail -Workspace $workspace -TemporaryDirectory $TemporaryDirectory -MaxBytes $MaxAttachmentBytes -MaxAttachmentCount $MaxAttachmentCount -Index $i -Depth $EmbeddedDepth -Budget $EmbeddedBudget
+                $proof=Get-OPAARCH5aEmbeddedProof -Attachment $attachment -Mail $Mail -Workspace $workspace -TemporaryDirectory $TemporaryDirectory -MaxBytes $MaxAttachmentBytes -MaxAttachmentCount $MaxAttachmentCount -Index $i -Depth $EmbeddedDepth -Budget $EmbeddedBudget -EmbeddedOnly:($AllowEmbeddedMail -and -not $AllowComplexAttachments)
                 [void]$result.Add([pscustomobject][ordered]@{
                     Index=[int]$i;Type=$type
                     NameUtf8Sha256=(Get-OPA265ARCH2bTextSha256 -Text $filename)
@@ -409,6 +411,7 @@ function Get-OPA265ARCH2bMailSemanticWitness {
         [switch]$ExtendedAttachmentWitness,
         [switch]$AllowLocalExportDeferral,
         [switch]$AllowComplexAttachments,
+        [switch]$AllowEmbeddedMail,
         [switch]$RecursiveEmbeddedWitness,
         [int]$EmbeddedDepth=0,
         [hashtable]$EmbeddedBudget,
@@ -478,6 +481,7 @@ function Get-OPA265ARCH2bMailSemanticWitness {
         $attachmentArgs.ExtendedAttachmentWitness=$true
         if($AllowLocalExportDeferral){$attachmentArgs.AllowLocalExportDeferral=$true}
         $attachmentArgs.AllowComplexAttachments=[bool]$AllowComplexAttachments
+        if($AllowEmbeddedMail){$attachmentArgs.AllowEmbeddedMail=$true}
         if($RecursiveEmbeddedWitness){
             $attachmentArgs.RecursiveEmbeddedWitness=$true
             $attachmentArgs.EmbeddedDepth=$EmbeddedDepth

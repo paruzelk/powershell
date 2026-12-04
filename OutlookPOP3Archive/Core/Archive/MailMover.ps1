@@ -978,15 +978,17 @@ function Move-OPAItemsWithLimit {
                             $store=$folder.Store
                             $map=Get-OPAWellKnownFolderEntryIds -Store $store
                             $sent=Test-OPASentLikeFolder -Name ([string]$folder.Name) -EntryID ([string]$folder.EntryID) -WellKnownEntryIdMap $map -FolderPath ([string]$folder.FolderPath) -Store $store
-                            $rank=Get-OPAARCH8e5aRankedFolderRows -Folder $folder -Limit $folderLimit -ExcludeSet $tableExclude -OlderThanCutoff $OlderThanCutoff -PreferSentOn:$sent
+                            $rank=Get-OPAARCH8e5aRankedFolderRows -Folder $folder -Limit $folderLimit -ExcludeSet $tableExclude -OlderThanCutoff $OlderThanCutoff -PreferSentOn:$sent -Namespace $Namespace
                             $tableUsed=$true
                             if($null -ne $ARCH8eMetrics -and $ARCH8eMetrics.Contains('SelectionTableFolders')){
                                 $ARCH8eMetrics.SelectionTableFolders++;$ARCH8eMetrics.SelectionTableRows+=$rank.Rows;$ARCH8eMetrics.SelectionTableBlocks+=$rank.Blocks
+                                $ARCH8eMetrics.SelectionTableExceptionalRows+=$rank.ExceptionalRows
                             }
                             foreach($candidate in @($rank.Candidates)){[void]$candidateRows.Add($candidate)}
                             continue
                         }catch{
                             if($null -ne $ARCH8eMetrics -and $ARCH8eMetrics.Contains('SelectionTableFallbackFolders')){$ARCH8eMetrics.SelectionTableFallbackFolders++}
+                            Write-Host ('ARCH8e5ab1 TABLE_FALLBACK '+(ConvertTo-Json -InputObject (Get-OPAARCH8e5ab1SelectionFailure -Exception $_.Exception) -Compress))
                             # No partial rank rows have been accepted.
                         }
                     }
@@ -1034,6 +1036,7 @@ function Move-OPAItemsWithLimit {
                 }
                 $candidateRows=$hydrated
             }catch{
+                Write-Host ('ARCH8e5ab1 HYDRATION_FALLBACK '+(ConvertTo-Json -InputObject (Get-OPAARCH8e5ab1SelectionFailure -Exception $_.Exception) -Compress))
                 $tableEnabled=$false
                 if($null -ne $ARCH8eMetrics -and $ARCH8eMetrics.Contains('SelectionFullLegacyPasses')){$ARCH8eMetrics.SelectionFullLegacyPasses++}
                 continue
@@ -1259,7 +1262,7 @@ function Move-OPAItemsWithLimit {
                 $itemLocalRead=$true
                 $arch8e5WitnessArgs=@{}
                 if($null -ne $arch8e5Routes){$arch8e5WitnessArgs=@{SkipEmptyAttachmentWorkspace=$true;ARCH8eMetrics=$ARCH8eMetrics}}
-                $sourceSemanticWitness = Get-OPA265ARCH2bMailSemanticWitness -Mail $item -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -AllowComplexAttachments:$ConfirmComplexAttachments -AllowLocalExportDeferral:$ARCH6DeferredPolicy @arch8e5WitnessArgs
+                $sourceSemanticWitness = Get-OPA265ARCH2bMailSemanticWitness -Mail $item -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -AllowComplexAttachments:$ConfirmComplexAttachments -AllowEmbeddedMail:$ConfirmDevLongArchive -AllowLocalExportDeferral:$ARCH6DeferredPolicy @arch8e5WitnessArgs
             }else{
                 $sourceSemanticWitness = Get-OPA265ARCH2bMailSemanticWitness -Mail $item
             }
@@ -1456,7 +1459,9 @@ function Move-OPAItemsWithLimit {
             $reason='Unexpected'
             if($ARCH5Batch -and $_.Exception.Message -match '^ARCH5(?:b)? (AttachmentTypeUnsupported|AttachmentSizeUnsupported|AttachmentExportUnverified|AttachmentCleanupFailed|ArchiveRouteMismatch):'){$reason=$Matches[1]}
             if($ARCH6DeferredPolicy){
+                if($_.Exception.Message -clike 'ARCH5b AttachmentCleanupFailed:*'){throw}
                 $reason=Get-OPAARCH6DeferredReason -Message $_.Exception.Message
+                if($reason -ceq 'SourcePlanChanged' -and -not $ConfirmDevLongArchive){throw}
                 if(-not $reason){
                     if(-not $ConfirmDevLongArchive -or -not $itemLocalRead){throw}
                     $reason='UnknownItemPreMove'

@@ -2140,7 +2140,7 @@ Describe 'ARCH8e3 cached completed proof and linear source index preparation' {
                 $f=New-ARCH4Fixture -Count 3
             }else{
                 $f=New-ARCH4Fixture -Count 3 -Returned 2
-                $skip=[pscustomobject]@{Step='Skipped';EntryId='S3';SourceFolderPath=$script:sourceFolder;ReceivedTime='2020-01-01T00:00:00';Message='ARCH6f3a deferred AttachmentTypeUnsupported: ARCH5 AttachmentTypeUnsupported: index=1 type=5 bytes=100'}
+                $skip=[pscustomobject]@{Step='Skipped';EntryId='S3';SourceFolderPath=$script:sourceFolder;ReceivedTime='2020-01-01T00:00:00';Message='ARCH6f3a deferred AttachmentTypeUnsupported: ARCH5 AttachmentTypeUnsupported: index=1 type=6 bytes=100'}
                 $f.Steps=@($f.Steps)+@($skip)
             }
             foreach($step in @($f.Steps | Where-Object {$_.Step -ceq 'Move Started'})){$step.SourceSemanticWitness | Add-Member -NotePropertyName Schema -NotePropertyValue Synthetic}
@@ -2794,5 +2794,87 @@ Describe 'ARCH8e5b scoped witness SHA and phase metrics' {
         $mail.Recipients.Rows[1].Address='changed@example.test'
         $c=Get-OPA265ARCH2bMailSemanticWitness -Mail $mail -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -SkipEmptyAttachmentWorkspace
         (Compare-OPA265ARCH2bMailSemanticWitness -Source $a -Destination $c).CriticalContentMatches | Should -BeFalse
+    }
+}
+
+Describe 'ARCH8e5ab1 mixed Table row read and privacy-safe diagnostics' {
+    BeforeAll {
+        function New-ARCH8e5ab1Scope {
+            $folder=[pscustomobject]@{EntryID='F1';StoreID='S1';FolderPath='\\Fake\Inbox'}
+            $mail=[pscustomobject]@{Class=43;EntryID='A';Parent=$folder;ReceivedTime=[datetime]'2020-01-01';SentOn=[datetime]'2020-02-01'}
+            $ns=[pscustomobject]@{Mail=$mail}
+            $ns | Add-Member ScriptMethod GetItemFromID {param($id,$store) if($id -ne 'A' -or $store -ne 'S1'){throw 'bad identity'};$this.Mail}
+            [pscustomobject]@{Mail=$mail;Namespace=$ns;Params=@{Namespace=$ns;EntryId='A';FolderId='F1';StoreId='S1';FolderPath=$folder.FolderPath}}
+        }
+    }
+    It 'uses live Class and original date helper for an exceptional mail' {
+        $f=New-ARCH8e5ab1Scope;$p=$f.Params
+        (Get-OPAARCH8e5ab1ExceptionalRow @p).Date | Should -Be ([datetime]'2020-01-01')
+        (Get-OPAARCH8e5ab1ExceptionalRow @p -PreferSentOn).Date | Should -Be ([datetime]'2020-02-01')
+        $f.Mail.Class=46
+        (Get-OPAARCH8e5ab1ExceptionalRow @p).IsMail | Should -BeFalse
+    }
+    It 'rejects changed exceptional row identity and never fabricates eligibility' {
+        $f=New-ARCH8e5ab1Scope;$p=$f.Params;$f.Mail.EntryID='B'
+        {Get-OPAARCH8e5ab1ExceptionalRow @p} | Should -Throw '*identity changed*'
+    }
+    It 'reports fixed diagnostics and suppresses raw provider messages' {
+        $a=Get-OPAARCH8e5ab1SelectionFailure -Exception ([Exception]::new('ARCH8e5a invalid primary date.'))
+        $a.Reason | Should -BeExactly 'invalid primary date'
+        $b=Get-OPAARCH8e5ab1SelectionFailure -Exception ([Exception]::new('private subject fake@example.test'))
+        $b.Reason | Should -BeExactly ProviderError
+        (ConvertTo-Json $b -Compress) | Should -Not -Match 'fake@example'
+    }
+}
+Describe 'ARCH8e5b1 and b2 embedded MailItem policy and proven deferred retry' {
+    It 'allows only exact proven historical type 5 policy refusals after cooldown' {
+        $stamp=[datetimeoffset]'2026-12-02T12:00:00+00:00'
+        $row=[pscustomobject]@{Reason='AttachmentTypeUnsupported';Message='ARCH5 AttachmentTypeUnsupported: index=1 type=5 bytes=123';Time=$stamp.ToString('o')}
+        (Get-OPAARCH8c7RetryDecision -Rows @($row) -NowUtc $stamp.AddMinutes(29)).Eligible | Should -BeFalse
+        (Get-OPAARCH8c7RetryDecision -Rows @($row) -NowUtc $stamp.AddMinutes(30)).Eligible | Should -BeTrue
+        $row.Message='ARCH5 AttachmentTypeUnsupported: index=1 type=6 bytes=123'
+        (Get-OPAARCH8c7RetryDecision -Rows @($row) -NowUtc $stamp.AddDays(1)).Eligible | Should -BeFalse
+    }
+    It 'allows a later terminal disposition but never retries an antivirus or unknown Move outcome' {
+        $a=[pscustomobject]@{Reason='AttachmentTypeUnsupported';Message='ARCH5 AttachmentTypeUnsupported: index=1 type=5 bytes=123';Time='2026-12-02T12:00:00+00:00'}
+        foreach($reason in @('AttachmentBlockedByAntivirus','AttachmentQuarantined','MoveOutcomeUnknown','AttachmentExportFailed')){
+            $b=[pscustomobject]@{Reason=$reason;Message='blocked';Time='2026-12-02T12:31:00+00:00'}
+            (Get-OPAARCH8c7RetryDecision -Rows @($a,$b) -NowUtc ([datetimeoffset]'2026-12-03T12:00:00+00:00')).Eligible | Should -BeFalse
+        }
+    }
+    It 'captures a type 5 witness using the existing recursive proof and keeps legacy default refusal' {
+        $att=[pscustomobject]@{Type=5;Size=1024L;FileName='sample.msg'}
+        $collection=[pscustomobject]@{Count=1;Attachment=$att}
+        $collection | Add-Member ScriptMethod Item {param($i) $this.Attachment}
+        $mail=[pscustomobject]@{Attachments=$collection}
+        Mock Get-OPAARCH5aEmbeddedProof {[pscustomobject]@{Sha=('a'*64)}}
+        {Get-OPA265ARCH2bAttachmentWitnesses -Mail $mail -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -TemporaryDirectory $TestDrive} | Should -Throw '*AttachmentTypeUnsupported*'
+        $r=@(Get-OPA265ARCH2bAttachmentWitnesses -Mail $mail -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -AllowEmbeddedMail -EmbeddedBudget @{Remaining=128} -TemporaryDirectory $TestDrive)
+        $r.Count | Should -Be 1
+        $r[0].Type | Should -Be 5
+        $r[0].PayloadKind | Should -BeExactly EmbeddedMailSemanticSha256
+        $r[0].PayloadSha256 | Should -BeExactly ('a'*64)
+        Should -Invoke Get-OPAARCH5aEmbeddedProof -Exactly -Times 1 -ParameterFilter {$EmbeddedOnly}
+    }
+    It 'does not enable OLE or nonrecursive embedded export in the new automatic policy' {
+        $att=[pscustomobject]@{Type=6;Size=1024L;FileName='sample.bin'}
+        $collection=[pscustomobject]@{Count=1;Attachment=$att}
+        $collection | Add-Member ScriptMethod Item {param($i) $this.Attachment}
+        $mail=[pscustomobject]@{Attachments=$collection}
+        Mock Get-OPAARCH5ComplexExportProof {throw 'OLE export must not run'}
+        {Get-OPA265ARCH2bAttachmentWitnesses -Mail $mail -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -AllowEmbeddedMail -TemporaryDirectory $TestDrive} | Should -Throw '*AttachmentTypeUnsupported*'
+        $att.Type=5
+        {Get-OPA265ARCH2bAttachmentWitnesses -Mail $mail -ExtendedAttachmentWitness -AllowEmbeddedMail -TemporaryDirectory $TestDrive} | Should -Throw '*AttachmentTypeUnsupported*'
+        Should -Invoke Get-OPAARCH5ComplexExportProof -Exactly -Times 0
+    }
+    It 'classifies only known preclaim plan drift for a later fresh selection' {
+        $stamp=[datetimeoffset]'2026-12-02T12:00:00+00:00'
+        foreach($message in @('ARCH4 selected mail no longer matches source identity/folder.','ARCH4 selected mail date/cutoff changed before claim.')){
+            (Get-OPAARCH6DeferredReason -Message $message) | Should -BeExactly SourcePlanChanged
+            $row=[pscustomobject]@{Reason='SourcePlanChanged';Message=$message;Time=$stamp.ToString('o')}
+            (Get-OPAARCH8c7RetryDecision -Rows @($row) -NowUtc $stamp.AddMinutes(30)).Eligible | Should -BeTrue
+        }
+        $row.Message='unknown Move'
+        (Get-OPAARCH8c7RetryDecision -Rows @($row) -NowUtc $stamp.AddDays(1)).Eligible | Should -BeFalse
     }
 }
