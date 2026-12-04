@@ -1910,12 +1910,13 @@ Describe 'ARCH8c7 retryable pre-Move deferred history' {
             (Get-OPAARCH8c7RetryDecision -Rows @($row) -NowUtc ([datetimeoffset]'2026-12-03T12:00:00+00:00')).Eligible | Should -BeFalse
         }
     }
-    It 'allows three additional attempts with a cooldown and keeps a fourth failure excluded' {
+    It 'retains the cooldown after four failures instead of permanently excluding the item' {
         $stamp=[datetimeoffset]'2026-12-02T12:00:00+00:00'
         $rows=@(0..3 | ForEach-Object {[pscustomobject]@{Reason='FolderRouteUnavailable';Time=$stamp.AddMinutes(30*$_).ToString('o')}})
         (Get-OPAARCH8c7RetryDecision -Rows @($rows[0..2]) -NowUtc $stamp.AddHours(2)).Eligible | Should -BeTrue
-        (Get-OPAARCH8c7RetryDecision -Rows $rows -NowUtc $stamp.AddDays(1)).Eligible | Should -BeFalse
-        {Get-OPAARCH8c7RetryDecision -Rows @($rows+$rows[0])} | Should -Throw '*history length*'
+        (Get-OPAARCH8c7RetryDecision -Rows $rows -NowUtc $stamp.AddMinutes(119)).Eligible | Should -BeFalse
+        (Get-OPAARCH8c7RetryDecision -Rows $rows -NowUtc $stamp.AddMinutes(120)).Eligible | Should -BeTrue
+        {Get-OPAARCH8c7RetryDecision -Rows @($rows+$rows[0])} | Should -Throw '*conflicting or premature*'
     }
     It 'validates historical order and never retries after a terminal disposition' {
         $a=[pscustomobject]@{Reason='SemanticReadUnavailable';Time='2026-12-02T12:00:00+00:00'}
@@ -2644,5 +2645,39 @@ Describe 'ARCH8e5 fresh route identity cache and unchanged attachment witness' {
         $mail.Body='changed'
         Test-OPAArchiveItemFingerprint -Item $mail -Expected $expected -SkipEmptyAttachmentWorkspace -ARCH8eMetrics $script:e5Metrics | Should -BeFalse
         $script:e5Metrics.EmptyAttachmentWorkspacesSkipped | Should -Be 3
+    }
+}
+
+Describe 'ARCH8e6a repeated safe pre-claim deferrals' {
+    It 'allows a long validated temporary history only when the last cooldown expires' {
+        $stamp=[datetimeoffset]'2026-12-02T12:00:00+00:00'
+        $rows=@(0..99 | ForEach-Object {[pscustomobject]@{Reason='FolderRouteUnavailable';Time=$stamp.AddMinutes(30*$_).ToString('o')}})
+        $before=Get-OPAARCH8c7RetryDecision -Rows $rows -NowUtc $stamp.AddMinutes(2999)
+        $before.Eligible | Should -BeFalse
+        $before.Attempts | Should -Be 100
+        $before.MayHaveLaterTerminalDisposition | Should -BeTrue
+        (Get-OPAARCH8c7RetryDecision -Rows $rows -NowUtc $stamp.AddMinutes(3000)).Eligible | Should -BeTrue
+    }
+    It 'keeps a terminal disposition after five safe failures excluded and rejects later retries' {
+        $stamp=[datetimeoffset]'2026-12-02T12:00:00+00:00'
+        $rows=@(0..4 | ForEach-Object {[pscustomobject]@{Reason='SemanticReadUnavailable';Time=$stamp.AddMinutes(30*$_).ToString('o')}})
+        $rows+= [pscustomobject]@{Reason='MoveOutcomeUnknown';Time=$stamp.AddMinutes(150).ToString('o')}
+        $decision=Get-OPAARCH8c7RetryDecision -Rows $rows -NowUtc $stamp.AddDays(7)
+        $decision.Eligible | Should -BeFalse
+        $decision.MayHaveLaterTerminalDisposition | Should -BeFalse
+        $rows+= [pscustomobject]@{Reason='FolderRouteUnavailable';Time=$stamp.AddMinutes(180).ToString('o')}
+        {Get-OPAARCH8c7RetryDecision -Rows $rows} | Should -Throw '*conflicting or premature*'
+    }
+    It 'rejects an invalid timestamp in extended retry history' {
+        $stamp=[datetimeoffset]'2026-12-02T12:00:00+00:00'
+        $rows=@(0..5 | ForEach-Object {[pscustomobject]@{Reason='FolderRouteUnavailable';Time=$stamp.AddMinutes(30*$_).ToString('o')}})
+        $rows[4].Time='invalid'
+        {Get-OPAARCH8c7RetryDecision -Rows $rows} | Should -Throw '*invalid deferred retry time*'
+    }
+    It 'rejects a premature fifth retry even though there is no lifetime cap' {
+        $stamp=[datetimeoffset]'2026-12-02T12:00:00+00:00'
+        $rows=@(0..4 | ForEach-Object {[pscustomobject]@{Reason='FolderRouteUnavailable';Time=$stamp.AddMinutes(30*$_).ToString('o')}})
+        $rows+= [pscustomobject]@{Reason='FolderRouteUnavailable';Time=$stamp.AddMinutes(149).ToString('o')}
+        {Get-OPAARCH8c7RetryDecision -Rows $rows} | Should -Throw '*conflicting or premature*'
     }
 }

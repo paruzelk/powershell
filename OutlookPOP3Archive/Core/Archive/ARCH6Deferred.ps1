@@ -82,7 +82,8 @@ function Save-OPAARCH6DeferredEvidence {
     return $rows.Count
 }
 
-# ARCH8c7: only known pre-claim read/route exceptions are retryable.
+# ARCH8e6a: keep the ARCH8c7 narrow pre-claim allowlist; remove the lifetime cap.
+# The cooldown and full chronological proof still apply to every retry.
 # Never infer that an attachment export failure was not antivirus-related.
 function Test-OPAARCH8c7RetryableReason {
     param([object]$Row)
@@ -92,7 +93,7 @@ function Test-OPAARCH8c7RetryableReason {
 function Get-OPAARCH8c7RetryDecision {
     [CmdletBinding()]
     param([Parameter(Mandatory=$true)][object[]]$Rows,[datetimeoffset]$NowUtc=[datetimeoffset]::UtcNow)
-    if($Rows.Count -lt 1 -or $Rows.Count -gt 4){throw 'ARCH8c7 invalid deferred retry history length.'}
+    if($Rows.Count -lt 1){throw 'ARCH8c7 invalid deferred retry history length.'}
     if($Rows.Count -eq 1 -and -not (Test-OPAARCH8c7RetryableReason -Row $Rows[0])){
         return [pscustomobject]@{Eligible=$false;MayHaveLaterTerminalDisposition=$false;Attempts=1}
     }
@@ -107,7 +108,7 @@ function Get-OPAARCH8c7RetryDecision {
            ($ordered[$i].Time-$ordered[$i-1].Time).TotalMinutes -lt 30){throw 'ARCH8c7 conflicting or premature repeated deferred identity.'}
     }
     $last=$ordered[-1]
-    $mayRetry=($Rows.Count -lt 4 -and (Test-OPAARCH8c7RetryableReason -Row $last.Row))
+    $mayRetry=(Test-OPAARCH8c7RetryableReason -Row $last.Row)
     $due=$last.Time.AddMinutes(30)
     return [pscustomobject]@{Eligible=($mayRetry -and $NowUtc -ge $due);MayHaveLaterTerminalDisposition=$mayRetry;Attempts=$Rows.Count;NextEligibleUtc=$due}
 }

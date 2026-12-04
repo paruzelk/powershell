@@ -12,6 +12,7 @@
     "AutoWorkerEnabled": false
   },
   "Highlights": [
+    "ARCH8e6a DEV: no lifetime cap for proven temporary pre-Move deferrals; retain 30-minute cooldown, ordinary-first selection, terminal exclusions and original evidence; 5069 expected tests.",
     "ARCH8e5 DEV: batch-local route identity cache and no workspace for observed zero attachments; unchanged witnesses and Move fences; 5065 expected tests.",
     "ARCH8e4b1 DEV: explicit unique backup for atomic derived cache replacement, byte readback and locked-cache recovery test, 5056 expected tests.",
     "ARCH8e4b DEV: SHA256-bound incremental projected DuplicateIndex with original fallback, 5055 expected tests.",
@@ -150,7 +151,7 @@
     "BW4k7v2aRealOutlookProviderBehaviorVerified": false,
     "BW4k7v2aProductionWorkerEnabled": false,
     "ExpectedTestContainers": 168,
-    "ExpectedPesterTests": 5065,
+    "ExpectedPesterTests": 5069,
     "ControlledJournalResolutionOptIn": true,
     "BoundedWorkerCanaryDevOptIn": true,
     "BoundedWorkerCanaryReadOnly": true,
