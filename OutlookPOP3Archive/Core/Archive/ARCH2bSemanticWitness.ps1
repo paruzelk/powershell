@@ -6,7 +6,13 @@
 . (Join-Path $PSScriptRoot 'ARCH6Antivirus.ps1')
 function Get-OPA265ARCH2bTextSha256 {
     [CmdletBinding()]
-    param([Parameter(Mandatory=$true)][AllowEmptyString()][string]$Text)
+    param([Parameter(Mandatory=$true)][AllowEmptyString()][string]$Text,
+          [Security.Cryptography.SHA256]$Hasher)
+    # A caller-owned hasher belongs to exactly one witness and ComputeHash
+    # resets it after each call. No digest, text or provider object is reused.
+    if($null -ne $Hasher){
+        return [BitConverter]::ToString($Hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))).Replace('-','').ToLowerInvariant()
+    }
     $sha=[Security.Cryptography.SHA256]::Create()
     try {
         return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))).Replace('-','').ToLowerInvariant()
@@ -411,6 +417,10 @@ function Get-OPA265ARCH2bMailSemanticWitness {
         [System.Collections.IDictionary]$ARCH8eMetrics
     )
     if([int]$Mail.Class -ne 43){throw 'ARCH2b only Outlook MailItem class 43 supported.'}
+    $textHasher=$null
+    if($SkipEmptyAttachmentWorkspace){$textHasher=[Security.Cryptography.SHA256]::Create()}
+    try{
+    $phaseTick=[Diagnostics.Stopwatch]::GetTimestamp()
     # The already-saved item is the source baseline, never a pre-Save template.
     $subject=[string]$Mail.Subject
     $sender=[string]$Mail.SenderEmailAddress
@@ -423,6 +433,8 @@ function Get-OPA265ARCH2bMailSemanticWitness {
     $importance=[int]$Mail.Importance
     $sensitivity=[int]$Mail.Sensitivity
     $categories=[string]$Mail.Categories
+    if($null -ne $ARCH8eMetrics -and $ARCH8eMetrics.Contains('WitnessTextReadTicks')){$ARCH8eMetrics.WitnessTextReadTicks += [Diagnostics.Stopwatch]::GetTimestamp()-$phaseTick}
+    $phaseTick=[Diagnostics.Stopwatch]::GetTimestamp()
     $recipients=$null
     try{
     $recipients=$Mail.Recipients
@@ -435,8 +447,8 @@ function Get-OPA265ARCH2bMailSemanticWitness {
             $r=$recipients.Item($i)
             if($null -eq $r){throw 'ARCH2b missing recipient record.'}
             $recParts.Add(('{0}|{1}|{2}' -f [int]$r.Type,
-                (Get-OPA265ARCH2bTextSha256 -Text ([string]$r.Name)),
-                (Get-OPA265ARCH2bTextSha256 -Text ([string]$r.Address)))) | Out-Null
+                (Get-OPA265ARCH2bTextSha256 -Hasher $textHasher -Text ([string]$r.Name)),
+                (Get-OPA265ARCH2bTextSha256 -Hasher $textHasher -Text ([string]$r.Address)))) | Out-Null
         }
         finally {
             if($null -ne $r -and [Runtime.InteropServices.Marshal]::IsComObject($r) -and
@@ -451,6 +463,8 @@ function Get-OPA265ARCH2bMailSemanticWitness {
         }
         $recipients=$null
     }
+    if($null -ne $ARCH8eMetrics -and $ARCH8eMetrics.Contains('WitnessRecipientTicks')){$ARCH8eMetrics.WitnessRecipientTicks += [Diagnostics.Stopwatch]::GetTimestamp()-$phaseTick}
+    $phaseTick=[Diagnostics.Stopwatch]::GetTimestamp()
     if($RecursiveEmbeddedWitness -and -not $ExtendedAttachmentWitness){throw 'ARCH5a requires extended witness policy.'}
     if($RecursiveEmbeddedWitness -and $null -eq $EmbeddedBudget){$EmbeddedBudget=@{Remaining=128}}
     if($ExtendedAttachmentWitness){$MaxAttachmentBytes=1073741824}
@@ -475,27 +489,29 @@ function Get-OPA265ARCH2bMailSemanticWitness {
         $attachmentArgs.ARCH8eMetrics=$ARCH8eMetrics
     }
     $att=@(Get-OPA265ARCH2bAttachmentWitnesses @attachmentArgs)
+    if($null -ne $ARCH8eMetrics -and $ARCH8eMetrics.Contains('WitnessAttachmentTicks')){$ARCH8eMetrics.WitnessAttachmentTicks += [Diagnostics.Stopwatch]::GetTimestamp()-$phaseTick}
+    $phaseTick=[Diagnostics.Stopwatch]::GetTimestamp()
     $witness=[pscustomobject][ordered]@{
         Schema='2.6.5-ARCH2b.MailSemanticWitness.1'
         ItemClass=43
-        InternetMessageIdSha256=(Get-OPA265ARCH2bTextSha256 -Text $messageId)
-        SubjectSha256=(Get-OPA265ARCH2bTextSha256 -Text $subject)
-        SenderSha256=(Get-OPA265ARCH2bTextSha256 -Text $sender)
-        ToSha256=(Get-OPA265ARCH2bTextSha256 -Text $to)
-        CcSha256=(Get-OPA265ARCH2bTextSha256 -Text $cc)
-        BccSha256=(Get-OPA265ARCH2bTextSha256 -Text $bcc)
+        InternetMessageIdSha256=(Get-OPA265ARCH2bTextSha256 -Hasher $textHasher -Text $messageId)
+        SubjectSha256=(Get-OPA265ARCH2bTextSha256 -Hasher $textHasher -Text $subject)
+        SenderSha256=(Get-OPA265ARCH2bTextSha256 -Hasher $textHasher -Text $sender)
+        ToSha256=(Get-OPA265ARCH2bTextSha256 -Hasher $textHasher -Text $to)
+        CcSha256=(Get-OPA265ARCH2bTextSha256 -Hasher $textHasher -Text $cc)
+        BccSha256=(Get-OPA265ARCH2bTextSha256 -Hasher $textHasher -Text $bcc)
         RecipientCount=$recCount
-        OrderedRecipientDigestSha256=(Get-OPA265ARCH2bTextSha256 -Text ($recParts.ToArray() -join [char]10))
-        BodySha256=(Get-OPA265ARCH2bTextSha256 -Text $body)
+        OrderedRecipientDigestSha256=(Get-OPA265ARCH2bTextSha256 -Hasher $textHasher -Text ($recParts.ToArray() -join [char]10))
+        BodySha256=(Get-OPA265ARCH2bTextSha256 -Hasher $textHasher -Text $body)
         BodyUtf16Length=[int]$body.Length
-        HtmlBodySha256=(Get-OPA265ARCH2bTextSha256 -Text $html)
+        HtmlBodySha256=(Get-OPA265ARCH2bTextSha256 -Hasher $textHasher -Text $html)
         HtmlBodyUtf16Length=[int]$html.Length
         ReceivedUtcTicks=[int64]$received.ToUniversalTime().Ticks
         SentUtcTicks=[int64]$sent.ToUniversalTime().Ticks
         UnRead=$unread
         Importance=$importance
         Sensitivity=$sensitivity
-        CategoriesSha256=(Get-OPA265ARCH2bTextSha256 -Text $categories)
+        CategoriesSha256=(Get-OPA265ARCH2bTextSha256 -Hasher $textHasher -Text $categories)
         AttachmentCount=$att.Count
         Attachments=@($att)
         MailItemSizeDiagnosticBytes=[int64]$Mail.Size
@@ -507,7 +523,9 @@ function Get-OPA265ARCH2bMailSemanticWitness {
     if(-not (Test-OPA265ARCH2bWitnessSchema -Witness $witness)){
         throw 'ARCH2b incomplete source semantic witness; no Move authorized.'
     }
+    if($null -ne $ARCH8eMetrics -and $ARCH8eMetrics.Contains('WitnessFinalizeTicks')){$ARCH8eMetrics.WitnessFinalizeTicks += [Diagnostics.Stopwatch]::GetTimestamp()-$phaseTick}
     return $witness
+    }finally{if($null -ne $textHasher){$textHasher.Dispose()}}
 }
 function Test-OPA265ARCH2bWitnessSchema {
     [CmdletBinding()]

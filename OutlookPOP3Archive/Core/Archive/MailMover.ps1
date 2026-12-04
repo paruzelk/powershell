@@ -962,12 +962,34 @@ function Move-OPAItemsWithLimit {
     else {
         if($null -ne $ARCH8eMetrics){$ARCH8eMetrics.IndexPreparationTicks=[Diagnostics.Stopwatch]::GetTimestamp()-$arch8eTick}
         $arch8eTick=[Diagnostics.Stopwatch]::GetTimestamp()
+        # ARCH8e5a: only fresh explicit long workers; existing Resume plans are untouched.
+        $tableEnabled=($ConfirmDevLongArchive -and $ARCH4Batch -and $ARCH5Batch)
+        $tableExclude=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach($id in $duplicateIds){if($id){[void]$tableExclude.Add([string]$id)}}
+        while($true){
         $candidateRows = New-Object System.Collections.Generic.List[object]
-        $selectionIncomplete=$false
+        $selectionIncomplete=$false;$tableUsed=$false
         foreach ($folder in $sourceFolders) {
             try {
                 $folderLimit=if($ARCH4Batch){$Limit}else{[Math]::Max($Limit * 3, $Limit + 20)}
                 if($ARCH5Batch){
+                    if($tableEnabled -and [Runtime.InteropServices.Marshal]::IsComObject($folder)){
+                        try{
+                            $store=$folder.Store
+                            $map=Get-OPAWellKnownFolderEntryIds -Store $store
+                            $sent=Test-OPASentLikeFolder -Name ([string]$folder.Name) -EntryID ([string]$folder.EntryID) -WellKnownEntryIdMap $map -FolderPath ([string]$folder.FolderPath) -Store $store
+                            $rank=Get-OPAARCH8e5aRankedFolderRows -Folder $folder -Limit $folderLimit -ExcludeSet $tableExclude -OlderThanCutoff $OlderThanCutoff -PreferSentOn:$sent
+                            $tableUsed=$true
+                            if($null -ne $ARCH8eMetrics -and $ARCH8eMetrics.Contains('SelectionTableFolders')){
+                                $ARCH8eMetrics.SelectionTableFolders++;$ARCH8eMetrics.SelectionTableRows+=$rank.Rows;$ARCH8eMetrics.SelectionTableBlocks+=$rank.Blocks
+                            }
+                            foreach($candidate in @($rank.Candidates)){[void]$candidateRows.Add($candidate)}
+                            continue
+                        }catch{
+                            if($null -ne $ARCH8eMetrics -and $ARCH8eMetrics.Contains('SelectionTableFallbackFolders')){$ARCH8eMetrics.SelectionTableFallbackFolders++}
+                            # No partial rank rows have been accepted.
+                        }
+                    }
                     $selection=Get-OPAArchiveCandidates -SourceFolder $folder -Limit $folderLimit -ExcludeEntryIds $duplicateIds -OlderThanCutoff $OlderThanCutoff -Diagnostics
                     if($null -eq $selection){throw 'ARCH6 candidate selection incomplete; no automatic exhaustion or new Move.'}
                     if([int]$selection.SelectionErrors -gt 0 -or [int]$selection.MissingArchiveDate -gt 0){
@@ -993,6 +1015,31 @@ function Move-OPAItemsWithLimit {
                 }
                 Save-OPAArchiveTransaction -Transaction $Transaction -Status 'Running' -Step 'FolderSelectionSkipped' -Message ("Folder selection failed and was skipped: {0} | {1}" -f [string]$folder.FolderPath,$_.Exception.Message) -TargetFolderPath $null
             }
+        }
+
+        if($tableUsed){
+            try{
+                # Never claim exhaustion from the experimental ranker alone.
+                if($candidateRows.Count -eq 0){throw 'ARCH8e5a empty rank requires legacy confirmation.'}
+                $rankSeen=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                $ranked=@($candidateRows | Sort-Object ArchiveDate,EntryID | Where-Object {$_.EntryID -and $rankSeen.Add([string]$_.EntryID)} | Select-Object -First $Limit)
+                $hydrated=New-Object 'System.Collections.Generic.List[object]'
+                foreach($row in $ranked){
+                    if($null -ne $row.PSObject.Properties['ARCH8e5aTableRow']){
+                        $folder=Get-OPASourceFolderByPath -SourceFolders $sourceFolders -FolderPath ([string]$row.SourceFolderPath)
+                        $live=ConvertTo-OPAARCH8e5aLiveCandidate -Namespace $Namespace -Folder $folder -Row $row -OlderThanCutoff $OlderThanCutoff
+                        [void]$hydrated.Add($live)
+                        if($null -ne $ARCH8eMetrics -and $ARCH8eMetrics.Contains('SelectionHydratedItems')){$ARCH8eMetrics.SelectionHydratedItems++}
+                    }else{[void]$hydrated.Add($row)}
+                }
+                $candidateRows=$hydrated
+            }catch{
+                $tableEnabled=$false
+                if($null -ne $ARCH8eMetrics -and $ARCH8eMetrics.Contains('SelectionFullLegacyPasses')){$ARCH8eMetrics.SelectionFullLegacyPasses++}
+                continue
+            }
+        }
+        break
         }
 
         # ARCH8c7: only after complete ordinary selection is empty, release

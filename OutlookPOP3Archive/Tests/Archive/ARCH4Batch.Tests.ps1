@@ -2681,3 +2681,118 @@ Describe 'ARCH8e6a repeated safe pre-claim deferrals' {
         {Get-OPAARCH8c7RetryDecision -Rows $rows} | Should -Throw '*conflicting or premature*'
     }
 }
+
+Describe 'ARCH8e5a bounded table ranking and hydration' {
+    BeforeAll {
+        function New-ARCH8e5aTestFolder {
+            param([object[]]$Rows,[int]$Count=-1)
+            if($Count -lt 0){$Count=$Rows.Count}
+            $columns=[pscustomobject]@{Count=3;Names=@()}
+            $columns | Add-Member ScriptMethod RemoveAll {$this.Count=0;$this.Names=@()}
+            $columns | Add-Member ScriptMethod Add {param($name) $this.Count++;$this.Names+= $name;[pscustomobject]@{Name=$name}}
+            $table=[pscustomobject]@{Rows=$Rows;Cursor=0;Columns=$columns}
+            $table | Add-Member ScriptProperty EndOfTable {$this.Cursor -ge $this.Rows.Count}
+            $table | Add-Member ScriptMethod GetRowCount {$this.Rows.Count}
+            $table | Add-Member ScriptMethod GetArray {
+                param([int]$take)
+                $n=[Math]::Min($take,$this.Rows.Count-$this.Cursor)
+                $a=[Array]::CreateInstance([object],[int[]]@($n,3))
+                for($i=0;$i -lt $n;$i++){
+                    $r=$this.Rows[$this.Cursor+$i]
+                    $a.SetValue($r.Id,$i,0);$a.SetValue($r.Class,$i,1);$a.SetValue($r.Date,$i,2)
+                }
+                $this.Cursor+=$n
+                return ,$a
+            }
+            $f=[pscustomobject]@{Name='Inbox';FolderPath='\\Fake\Inbox';EntryID='F1';StoreID='S1';Items=[pscustomobject]@{Count=$Count};Table=$table}
+            $f | Add-Member ScriptMethod GetTable {param($filter,$kind) if($filter -ne '' -or $kind -ne 0){throw 'unexpected scope'};$this.Table}
+            return $f
+        }
+        function New-ARCH8e5aRow {
+            param([string]$Id,[object]$Date,[string]$Class='IPM.Note')
+            [pscustomobject]@{Id=$Id;Date=$Date;Class=$Class}
+        }
+        function New-ARCH8e5aHydrationFixture {
+            $date=[datetime]'2020-01-01'
+            $folder=New-ARCH8e5aTestFolder -Rows @((New-ARCH8e5aRow A $date))
+            $row=(Get-OPAARCH8e5aRankedFolderRows -Folder $folder -Limit 1).Candidates[0]
+            $mail=[pscustomobject]@{Class=43;EntryID='A';Parent=$folder;Subject=('x'*300);ReceivedTime=$date;SentOn=$date;SenderEmailAddress='fake@example.test';Size=123L}
+            $ns=[pscustomobject]@{Mail=$mail}
+            $ns | Add-Member ScriptMethod GetItemFromID {param($id,$store) if($id -ne 'A' -or $store -ne 'S1'){throw 'wrong scope'};$this.Mail}
+            [pscustomobject]@{Folder=$folder;Row=$row;Mail=$mail;Namespace=$ns}
+        }
+    }
+    It 'sorts deterministic oldest rows, excludes duplicate-index IDs and applies exact age' {
+        $date=[datetime]'2020-01-01'
+        $f=New-ARCH8e5aTestFolder -Rows @((New-ARCH8e5aRow B $date),(New-ARCH8e5aRow A $date),(New-ARCH8e5aRow X $date.AddDays(-1)),(New-ARCH8e5aRow Y $date.AddDays(1)))
+        $excluded=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase);[void]$excluded.Add('x')
+        $r=Get-OPAARCH8e5aRankedFolderRows -Folder $f -Limit 2 -ExcludeSet $excluded -OlderThanCutoff $date.AddDays(1)
+        ($r.Candidates.EntryID -join ',') | Should -BeExactly 'A,B'
+        $r.Rows | Should -Be 4
+    }
+    It 'uses local built-in SentOn for the sent-like route and reads bounded blocks' {
+        $rows=@(1..600 | ForEach-Object {New-ARCH8e5aRow ('A{0:D3}' -f $_) ([datetime]'2020-01-01')})
+        $f=New-ARCH8e5aTestFolder -Rows $rows
+        $r=Get-OPAARCH8e5aRankedFolderRows -Folder $f -Limit 3 -PreferSentOn
+        $r.Blocks | Should -Be 2
+        $r.Rows | Should -Be 600
+        $r.Candidates.Count | Should -Be 3
+        $f.Table.Columns.Names[2] | Should -BeExactly SentOn
+    }
+    It 'rejects count mismatch and duplicate identities without returning partial rank rows' {
+        $d=[datetime]'2020-01-01'
+        $f=New-ARCH8e5aTestFolder -Rows @((New-ARCH8e5aRow A $d)) -Count 2
+        {Get-OPAARCH8e5aRankedFolderRows -Folder $f -Limit 5} | Should -Throw '*count mismatch*'
+        $f=New-ARCH8e5aTestFolder -Rows @((New-ARCH8e5aRow A $d),(New-ARCH8e5aRow a $d))
+        {Get-OPAARCH8e5aRankedFolderRows -Folder $f -Limit 5} | Should -Throw '*duplicate EntryID*'
+    }
+    It 'rejects unusual classes and provider dates rather than treating them as ineligible' {
+        $f=New-ARCH8e5aTestFolder -Rows @((New-ARCH8e5aRow A ([datetime]'2020-01-01') 'IPM.Note.Custom'))
+        {Get-OPAARCH8e5aRankedFolderRows -Folder $f -Limit 5} | Should -Throw '*nonstandard message class*'
+        $f=New-ARCH8e5aTestFolder -Rows @((New-ARCH8e5aRow A 'unknown'))
+        {Get-OPAARCH8e5aRankedFolderRows -Folder $f -Limit 5} | Should -Throw '*invalid primary date*'
+    }
+    It 'hydrates original full live metadata without table fields in the persisted candidate' {
+        $f=New-ARCH8e5aHydrationFixture
+        Mock Get-OPAInternetMessageId {'<synthetic@example.test>'}
+        $r=ConvertTo-OPAARCH8e5aLiveCandidate -Namespace $f.Namespace -Folder $f.Folder -Row $f.Row
+        $r.Subject.Length | Should -Be 300
+        $r.InternetMessageId | Should -BeExactly '<synthetic@example.test>'
+        $r.Size | Should -Be 123
+        $r.PSObject.Properties.Name | Should -Not -Contain ARCH8e5aTableRow
+    }
+    It 'rejects a moved item or changed date before a table row can become a plan' {
+        $f=New-ARCH8e5aHydrationFixture
+        $f.Mail.ReceivedTime=$f.Mail.ReceivedTime.AddDays(1)
+        {ConvertTo-OPAARCH8e5aLiveCandidate -Namespace $f.Namespace -Folder $f.Folder -Row $f.Row} | Should -Throw '*date changed*'
+        $f.Mail.Parent=[pscustomobject]@{EntryID='OTHER';StoreID='S1';FolderPath=$f.Folder.FolderPath}
+        {ConvertTo-OPAARCH8e5aLiveCandidate -Namespace $f.Namespace -Folder $f.Folder -Row $f.Row} | Should -Throw '*identity changed*'
+    }
+}
+Describe 'ARCH8e5b scoped witness SHA and phase metrics' {
+    It 'produces the original exact hashes for multiple different and repeated strings' {
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{
+            foreach($value in @('', 'тест 😀', ('x'*200000), 'тест 😀', '')){
+                (Get-OPA265ARCH2bTextSha256 -Text $value -Hasher $sha) | Should -BeExactly (Get-OPA265ARCH2bTextSha256 -Text $value)
+            }
+        }finally{$sha.Dispose()}
+    }
+    It 'preserves the serialized witness with ordered recipients and Unicode body and reports phase metrics' {
+        $recipients=[pscustomobject]@{Count=2;Rows=@([pscustomobject]@{Type=1;Name='Первый';Address='first@example.test'},[pscustomobject]@{Type=2;Name='Второй';Address='second@example.test'})}
+        $recipients | Add-Member ScriptMethod Item {param($i) $this.Rows[$i-1]}
+        $mail=[pscustomobject]@{Class=43;Subject='Тест';SenderEmailAddress='fake@example.test';To='Первый';CC='Второй';BCC='';Body=('тест '*1000);HTMLBody='<p>тест</p>';ReceivedTime=[datetime]'2020-01-01';SentOn=[datetime]'2020-01-01';UnRead=$false;Importance=1;Sensitivity=0;Categories='Категория';Recipients=$recipients;Attachments=[pscustomobject]@{Count=0};Size=1234}
+        Mock Get-OPAInternetMessageId {'<synthetic@example.test>'}
+        $a=Get-OPA265ARCH2bMailSemanticWitness -Mail $mail -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -TemporaryDirectory $TestDrive
+        $metrics=New-OPAARCH8eMetrics
+        $b=Get-OPA265ARCH2bMailSemanticWitness -Mail $mail -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -SkipEmptyAttachmentWorkspace -ARCH8eMetrics $metrics
+        (ConvertTo-Json -InputObject $b -Depth 8 -Compress) | Should -BeExactly (ConvertTo-Json -InputObject $a -Depth 8 -Compress)
+        $metrics.WitnessTextReadTicks | Should -BeGreaterThan 0
+        $metrics.WitnessRecipientTicks | Should -BeGreaterThan 0
+        $metrics.WitnessAttachmentTicks | Should -BeGreaterThan 0
+        $metrics.WitnessFinalizeTicks | Should -BeGreaterThan 0
+        $mail.Recipients.Rows[1].Address='changed@example.test'
+        $c=Get-OPA265ARCH2bMailSemanticWitness -Mail $mail -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -SkipEmptyAttachmentWorkspace
+        (Compare-OPA265ARCH2bMailSemanticWitness -Source $a -Destination $c).CriticalContentMatches | Should -BeFalse
+    }
+}
