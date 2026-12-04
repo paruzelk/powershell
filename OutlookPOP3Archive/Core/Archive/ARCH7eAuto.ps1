@@ -62,10 +62,43 @@ function Wait-OPAARCH8c5Outlook {
             return [pscustomobject]@{Identity=$identity;Changed=($waited -or ($PreviousIdentity -and $identity -cne $PreviousIdentity));Waited=$waited}
         }
         if($d.ExitCode -ne 40){throw ('ARCH8c5 unsafe session or group; exit code '+$d.ExitCode)}
-        if(-not $waited -and $OnWait){& $OnWait}
+        if(-not $waited -and $OnWait){& $OnWait $d}
         $waited=$true
         & $Delay
     }
+}
+
+# ARCH8e6: a race between successful readiness and attach-only COM is
+# safe to retry before discovery/worker launch. Recheck scope on each attempt.
+function Invoke-OPAARCH8e6ReadyAttach {
+    [CmdletBinding()]
+    param([scriptblock]$Ready,[scriptblock]$Attach,[scriptblock]$Delay,[scriptblock]$OnRetry)
+    for($attempt=1;$attempt -le 3;$attempt++){
+        $readyDecision=& $Ready
+        if($null -eq $readyDecision -or @($readyDecision).Count -ne 1 -or -not $readyDecision.Identity){throw 'ARCH8e6 invalid attach readiness.'}
+        try{
+            $attachedSession=& $Attach
+            if($null -eq $attachedSession -or @($attachedSession).Count -ne 1){throw 'ARCH8e6 invalid attach-only result.'}
+            return [pscustomobject]@{Session=$attachedSession;Readiness=$readyDecision;Retried=($attempt -gt 1)}
+        }catch{
+            $known=($_.Exception.Message -cin @('ARCH7b running Outlook is not registered in ROT; no activation attempted.','ARCH7b existing Outlook profile unavailable; no Logon attempted.','Outlook MAPI namespace is unavailable.'))
+            if(-not $known -and $_.Exception -is [Runtime.InteropServices.COMException]){
+                # RPC_E_DISCONNECTED, RPC_S_SERVER_UNAVAILABLE, RPC_E_CALL_REJECTED,
+                # RPC_E_SERVERCALL_RETRYLATER. No generic access denied retry.
+                $known=$_.Exception.HResult -in @(-2147417848,-2147023174,-2147418111,-2147417846)
+            }
+            if(-not $known -or $attempt -eq 3){throw}
+            if($OnRetry){& $OnRetry ([pscustomobject]@{Status='OutlookUnavailable';ReadinessReason='AttachReadinessRace';HResult=$_.Exception.HResult})}
+            & $Delay
+        }
+    }
+}
+function Get-OPAARCH8e6WaitDiagnostic {
+    [CmdletBinding()]
+    param([object]$Decision)
+    $reason=if($Decision.PSObject.Properties.Name -contains 'ReadinessReason'){[string]$Decision.ReadinessReason}elseif($Decision.PSObject.Properties.Name -contains 'Status'){[string]$Decision.Status}else{'OutlookUnavailable'}
+    $code=if($Decision.PSObject.Properties.Name -contains 'HResult'){[int]$Decision.HResult}else{0}
+    [pscustomobject]@{Status='OutlookUnavailable';Verified=0;Deferred=0;Unprocessed=0;LastTransactionId='';LogDirectory='';LastArchiveExitCode=$null;ReadinessReason=$reason;HResult=$code}
 }
 
 # ARCH8c8 central policy for continuous Auto. A closed empty batch is not
@@ -244,10 +277,13 @@ function Invoke-OPAARCH7eAuto {
         try{$held=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
         if(-not $held){throw 'ARCH7e another Auto dispatcher is active.'}
         if($RdsArchiveGroupSid -and $MaxBatchesPerSource -eq 0){
-            [void](Wait-OPAARCH8c5Outlook -Probe {Get-OPAARCH8bReadyDecision -GroupSid $RdsArchiveGroupSid} -Delay {Start-Sleep -Seconds 30})
-        }
+            $initialNotice={param($decision) if($Record){& $Record 'OutlookWait' ([pscustomobject]@{SourcePst=''}) (Get-OPAARCH8e6WaitDiagnostic -Decision $decision)}}
+            $initialAttach=Invoke-OPAARCH8e6ReadyAttach -Ready {
+                Wait-OPAARCH8c5Outlook -Probe {Get-OPAARCH8bReadyDecision -GroupSid $RdsArchiveGroupSid} -Delay {Start-Sleep -Seconds 30} -OnWait $initialNotice
+            } -Attach {New-OPAComSession -ProfileName $ProfileName -AttachOnly} -Delay {Start-Sleep -Seconds 30} -OnRetry $initialNotice
+            $session=$initialAttach.Session
+        }else{$session=New-OPAComSession -ProfileName $ProfileName -AttachOnly}
         # Release discovery COM objects before launching any worker.
-        $session=New-OPAComSession -ProfileName $ProfileName -AttachOnly
         try{$sourceRows=@(Get-OPAARCH7eSourceRows -Namespace $session.Namespace -ProfileName $session.ProfileName)}
         finally{Close-OPAComSession -Session $session;$session=$null}
         if($ConfirmDevLongArchive -and -not $RdsArchiveGroupSid){
@@ -262,11 +298,15 @@ function Invoke-OPAARCH7eAuto {
         if($RdsArchiveGroupSid -and $MaxBatchesPerSource -eq 0){
             $arch8c5Ready={
                 param($row,$previous)
-                $ready=Wait-OPAARCH8c5Outlook -PreviousIdentity $previous -Probe {Get-OPAARCH8bReadyDecision -GroupSid $RdsArchiveGroupSid} -Delay {Start-Sleep -Seconds 30} -OnWait {
-                    if($Record){& $Record 'OutlookWait' $row ([pscustomobject]@{Status='OutlookUnavailable';Verified=0;Deferred=0;Unprocessed=0;LastTransactionId='';LogDirectory='';LastArchiveExitCode=$null})}
-                }
+                $reconnectNotice={param($decision) if($Record){& $Record 'OutlookWait' $row (Get-OPAARCH8e6WaitDiagnostic -Decision $decision)}}
+                $reconnectProbe={Wait-OPAARCH8c5Outlook -PreviousIdentity $previous -Probe {Get-OPAARCH8bReadyDecision -GroupSid $RdsArchiveGroupSid} -Delay {Start-Sleep -Seconds 30} -OnWait $reconnectNotice}
+                $ready=& $reconnectProbe
                 if(-not $previous -or $ready.Changed){
-                    $reopened=New-OPAComSession -ProfileName $row.Profile -AttachOnly
+                    $reopenedResult=Invoke-OPAARCH8e6ReadyAttach -Ready $reconnectProbe -Attach {New-OPAComSession -ProfileName $row.Profile -AttachOnly} -Delay {Start-Sleep -Seconds 30} -OnRetry $reconnectNotice
+                    $reopened=$reopenedResult.Session
+                    # Retain observation of an outage even if the next probe
+                    # sees the same generation already ready.
+                    $ready=[pscustomobject]@{Identity=$reopenedResult.Readiness.Identity;Changed=($ready.Changed -or $reopenedResult.Readiness.Changed -or $reopenedResult.Retried);Waited=($ready.Waited -or $reopenedResult.Readiness.Waited -or $reopenedResult.Retried)}
                     try{
                         $found=@(Get-OPAARCH7eSourceRows -Namespace $reopened.Namespace -ProfileName $reopened.ProfileName | Where-Object {$_.SourcePst -ieq $row.SourcePst -and $_.StoreId -ieq $row.StoreId -and $_.Profile -ieq $row.Profile})
                         if($found.Count -ne 1){throw 'ARCH8c5 original POP3 delivery store changed; preserve pending.'}
@@ -373,7 +413,9 @@ function Invoke-OPAARCH7fQuietAuto {
         catch{Write-OPAARCH7fDiagnostic -Stream $arch7fStream -Phase RetentionWarning -Data @{Message=$_.Exception.Message}}
         $arch7fRecord={
             param($phase,$row,$data)
-            Write-OPAARCH7fDiagnostic -Stream $arch7fStream -Phase $phase -Data @{SourcePst=$row.SourcePst;Status=$data.Status;Verified=$data.Verified;Deferred=$data.Deferred;Unprocessed=$data.Unprocessed;TransactionId=$data.LastTransactionId;WorkerLogDirectory=$data.LogDirectory;ArchiveExitCode=$data.LastArchiveExitCode}
+            $recordData=@{SourcePst=$row.SourcePst;Status=$data.Status;Verified=$data.Verified;Deferred=$data.Deferred;Unprocessed=$data.Unprocessed;TransactionId=$data.LastTransactionId;WorkerLogDirectory=$data.LogDirectory;ArchiveExitCode=$data.LastArchiveExitCode}
+            if($data.PSObject.Properties.Name -contains 'ReadinessReason'){$recordData.ReadinessReason=$data.ReadinessReason;$recordData.HResult=$data.HResult}
+            Write-OPAARCH7fDiagnostic -Stream $arch7fStream -Phase $phase -Data $recordData
         }
         $arch7fParams=$AutoParameters.Clone()
         $arch7fParams.Record=$arch7fRecord

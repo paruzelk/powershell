@@ -1118,6 +1118,12 @@ function Move-OPAItemsWithLimit {
             throw ("Resume safety: source folder '{0}' is unavailable; cannot verify planned item '{1}'." -f $folderPath, [string]$candidate.EntryId)
         }
         if ($null -eq $source) {
+            if($ARCH6DeferredPolicy -and $ConfirmDevLongArchive -and $ARCH4Batch -and $ARCH5Batch -and -not $Resume -and -not $ARCH3dSyntheticBoundary){
+                $detail='ARCH8e6 source folder unavailable before claim.'
+                $skippedList.Add([pscustomobject]@{EntryId=[string]$candidate.EntryId;SourceFolderPath=$folderPath;Reason='SourcePlanChanged';Message=$detail;Time=(Get-Date).ToString('o')}) | Out-Null
+                Save-OPAArchiveTransaction -Transaction $Transaction -Status Running -Step 'Skipped' -Message ('ARCH6f3a deferred SourcePlanChanged: '+$detail) -SourceFolderPath $folderPath -EntryId ([string]$candidate.EntryId) -ReceivedTime ([datetime]$candidate.ReceivedTime)
+                continue
+            }
             if($ARCH6DeferredPolicy){throw 'ARCH6f3a source folder unavailable.'}
             $skippedList.Add([pscustomobject]@{EntryId=[string]$candidate.EntryId; SourceFolderPath=$folderPath; Reason='SourceFolderUnavailable'; Message='Source folder is no longer available'; Time=(Get-Date).ToString('o')}) | Out-Null
             Save-OPAArchiveTransaction -Transaction $Transaction -Status 'Running' -Step 'Skipped' -Message ("Source folder unavailable: {0}" -f $folderPath) -EntryId ([string]$candidate.EntryId) -ReceivedTime ([datetime]$candidate.ReceivedTime)
@@ -1165,7 +1171,12 @@ function Move-OPAItemsWithLimit {
                     Save-OPAArchiveTransaction -Transaction $Transaction -Status 'Running' -Step 'ReconciledFromArchive' -Message 'Verified interrupted Move in destination archive' -EntryId ([string]$candidate.EntryId) -ArchiveEntryId $archiveId -ArchivePst $archivePst -TargetFolderPath ([string]$reconciled.TargetFolderPath) -SourceFolderPath $folderPath -ReceivedTime ([datetime]$candidate.ReceivedTime) -WriteCheckpoint
                     continue
                 }
-                if($ARCH6DeferredPolicy){throw}
+                if($ARCH6DeferredPolicy){
+                    if($ConfirmDevLongArchive -and $ARCH4Batch -and $ARCH5Batch -and -not $ARCH3dSyntheticBoundary -and $_.Exception.Message -clike 'EntryID could not be reopened*'){
+                        throw 'ARCH8e6 source item could not be reopened before claim.'
+                    }
+                    throw
+                }
                 $skippedList.Add([pscustomobject]@{EntryId=[string]$candidate.EntryId; SourceFolderPath=$folderPath; Reason='Unavailable'; Message=$_.Exception.Message; Time=(Get-Date).ToString('o')}) | Out-Null
                 Save-OPAArchiveTransaction -Transaction $Transaction -Status 'Running' -Step 'Skipped' -Message ("Item unavailable/locked: {0} | {1}" -f [string]$candidate.Subject,$_.Exception.Message) -EntryId ([string]$candidate.EntryId) -ReceivedTime ([datetime]$candidate.ReceivedTime)
                 continue

@@ -64,16 +64,17 @@ try{
         foreach($account in @($session.Namespace.Accounts)){if([string]$account.DeliveryStore.StoreID -ieq [string]$matches[0].StoreID){throw 'ARCH8c6 archive is delivery store.'}}
         $matches[0]
     })
-    $verification=Test-OPAArchiveMoves -Namespace $session.Namespace -SourceFolder @($folders.ToArray()) -ArchiveStores $stores -ExpectedMoved $rows.Count -ExpectedMoves @($rows.ToArray()) -RequireSemanticWitness -RequireSourceAbsentAcrossFolders -BoundedSourceIdMemory -AllowDirectItemHold
+    $verification=Test-OPAArchiveMoves -Namespace $session.Namespace -SourceFolder @($folders.ToArray()) -ArchiveStores $stores -ExpectedMoved $rows.Count -ExpectedMoves @($rows.ToArray()) -RequireSemanticWitness -RequireSourceAbsentAcrossFolders -BoundedSourceIdMemory -AllowDirectItemHold -UseARCH8e2SourceTable
     Assert-OPAARCH7bOutlookIdentity -Pending ([pscustomobject]@{MoveProcessId=$process.Id;MoveProcessStartUtcTicks=$process.StartUtcTicks}) -Outlook (Get-OPAARCH4OutlookProcess)
     $results=@(Get-OPAARCH8c6HeldReviewRows -Rows @($rows.ToArray()) -Verification $verification)
     $heldById=@{}
     foreach($receipt in $rows){$heldById[[string]$receipt.SourceEntryId]=$receipt}
     foreach($r in $results){
         $r | Add-Member -NotePropertyName TransactionId -NotePropertyValue $transactions[$r.SourceEntryId]
-        # For a suspect historical read, demonstrate whether the actual archived
-        # item now exposes content. Do not substitute this for pre-Move proof.
-        if(-not $r.OriginalWitnessSuspect -or $r.Status -cne 'StillHeld' -or
+        # Recheck the exact archive identity against the original full witness
+        # even if cheap plan metadata was stale. For suspect original reads,
+        # describe the present archive; never substitute it for the baseline.
+        if($r.Status -cne 'StillHeld' -or
            @($r.Reasons | Where-Object {$_ -and $_ -cne 'ARCHIVE_ITEM_NOT_VERIFIED'}).Count -gt 0){continue}
         $receipt=$heldById[[string]$r.SourceEntryId]
         $dest=@($stores | Where-Object {[string]$_.FilePath -ieq [string]$receipt.ArchivePst})
@@ -86,21 +87,27 @@ try{
             if($null -eq $parent -or [string]$parent.StoreID -ine [string]$dest[0].StoreID -or [string]$parent.FolderPath -ine [string]$receipt.TargetFolderPath){continue}
             $original=$receipt.SourceSemanticWitness
             $complex=@($original.Attachments | Where-Object {[int]$_.Type -in @(5,6)}).Count -gt 0
-            $observed=Get-OPA265ARCH2bMailSemanticWitness -Mail $item -ExtendedAttachmentWitness -RecursiveEmbeddedWitness:([string]$original.Schema -ceq '2.6.5-ARCH5a.MailSemanticWitness.3') -AllowComplexAttachments:$complex
+            $witnessArgs=@{Mail=$item;SkipEmptyAttachmentWorkspace=$true}
+            if([string]$original.Schema -cin @('2.6.5-ARCH5.MailSemanticWitness.2','2.6.5-ARCH5a.MailSemanticWitness.3')){
+                $witnessArgs.ExtendedAttachmentWitness=$true
+                $witnessArgs.RecursiveEmbeddedWitness=([string]$original.Schema -ceq '2.6.5-ARCH5a.MailSemanticWitness.3')
+                $witnessArgs.AllowComplexAttachments=$complex
+            }
+            $observed=Get-OPA265ARCH2bMailSemanticWitness @witnessArgs
             if(-not (Test-OPA265ARCH2bWitnessSchema -Witness $observed)){continue}
-            $comparison=Compare-OPA265ARCH2bMailSemanticWitness -Source $original -Destination $observed
+            $comparison=Get-OPAARCH8e6HeldObservation -ReviewRow $r -Original $original -Observed $observed
             $r | Add-Member -NotePropertyName ObservedArchive -NotePropertyValue ([pscustomobject]@{ExactRecordedLocation=$true;SenderPresent=([string]$observed.SenderSha256 -cne (Get-OPA265ARCH2bTextSha256 -Text ''));RecipientCount=$observed.RecipientCount;BodyUtf16Length=$observed.BodyUtf16Length;HtmlBodyUtf16Length=$observed.HtmlBodyUtf16Length;AttachmentCount=$observed.AttachmentCount;IssueCodes=@($comparison.IssueCodes)})
-            if(-not (Test-OPAARCH8c6SuspectWitness -Witness $observed)){$r.Status='ArchivePresentOriginalWitnessSuspect'}
+            $r.Status=$comparison.Status
         }catch{$r | Add-Member -NotePropertyName ObservationError -NotePropertyValue ($_.Exception.GetType().FullName+'; HResult='+$_.Exception.HResult)}
         finally{Release-OPAComObject -Object $parent;Release-OPAComObject -Object $item}
     }
     Assert-OPAARCH7bOutlookIdentity -Pending ([pscustomobject]@{MoveProcessId=$process.Id;MoveProcessStartUtcTicks=$process.StartUtcTicks}) -Outlook (Get-OPAARCH4OutlookProcess)
     $report=Join-Path $dir ('ARCH8c6-recheck-'+[guid]::NewGuid().ToString('N')+'.jsonl')
-    $data=[ordered]@{Schema='2.6.5-ARCH8c6.HeldReview.1';TimeUtc=[datetime]::UtcNow.ToString('o');SourcePst=$source;Profile=$ProfileName;Held=$rows.Count;Reverified=@($results | Where-Object Status -ceq Reverified).Count;StillHeld=@($results | Where-Object Status -cne Reverified).Count;ArchivePresentOriginalWitnessSuspect=@($results | Where-Object Status -ceq ArchivePresentOriginalWitnessSuspect).Count;MoveInvocations=0;OriginalEvidenceChanged=$false;MissingEntryIds=@($verification.MissingEntryIds);WarningEntryIds=@($verification.WarningEntryIds);Rows=$results}
+    $data=[ordered]@{Schema='2.6.5-ARCH8c6.HeldReview.1';TimeUtc=[datetime]::UtcNow.ToString('o');SourcePst=$source;Profile=$ProfileName;Held=$rows.Count;Reverified=@($results | Where-Object Status -ceq Reverified).Count;StillHeld=@($results | Where-Object Status -cne Reverified).Count;ArchivePresentOriginalWitnessSuspect=@($results | Where-Object Status -ceq ArchivePresentOriginalWitnessSuspect).Count;ArchivePresentMetadataDrift=@($results | Where-Object Status -ceq ArchivePresentMetadataDrift).Count;ArchivePresentContentMismatch=@($results | Where-Object Status -ceq ArchivePresentContentMismatch).Count;ReviewIncomplete=@($results | Where-Object Status -ceq ReviewIncomplete).Count;MoveInvocations=0;OriginalEvidenceChanged=$false;IndexChanged=$false;MissingEntryIds=@($verification.MissingEntryIds);WarningEntryIds=@($verification.WarningEntryIds);Rows=$results}
     $bytes=[Text.UTF8Encoding]::new($false).GetBytes((ConvertTo-Json -InputObject $data -Depth 8 -Compress)+[char]10)
     $fs=[IO.FileStream]::new($report,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
     try{$fs.Write($bytes,0,$bytes.Length);$fs.Flush($true)}finally{$fs.Dispose()}
-    [pscustomobject]@{Status='HeldReviewCompleted';Held=$data.Held;Reverified=$data.Reverified;StillHeld=$data.StillHeld;ArchivePresentOriginalWitnessSuspect=$data.ArchivePresentOriginalWitnessSuspect;Report=$report;MoveInvocations=0}
+    [pscustomobject]@{Status='HeldReviewCompleted';Held=$data.Held;Reverified=$data.Reverified;StillHeld=$data.StillHeld;ArchivePresentOriginalWitnessSuspect=$data.ArchivePresentOriginalWitnessSuspect;ArchivePresentMetadataDrift=$data.ArchivePresentMetadataDrift;ArchivePresentContentMismatch=$data.ArchivePresentContentMismatch;ReviewIncomplete=$data.ReviewIncomplete;Report=$report;MoveInvocations=0;OriginalEvidenceChanged=$false;IndexChanged=$false}
 }finally{
     if($null -ne $session){Close-OPAComSession -Session $session}
     for($i=$locks.Count-1;$i -ge 0;$i--){$locks[$i].Dispose()}

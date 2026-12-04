@@ -2878,3 +2878,96 @@ Describe 'ARCH8e5b1 and b2 embedded MailItem policy and proven deferred retry' {
         (Get-OPAARCH8c7RetryDecision -Rows @($row) -NowUtc $stamp.AddDays(1)).Eligible | Should -BeFalse
     }
 }
+
+Describe 'ARCH8e6Final safe preclaim changes, read-only Held observations and readiness races' {
+    BeforeAll {
+        . (Join-Path $script:root 'Core/Archive/ARCH8c6HeldReview.ps1')
+        function New-ARCH8e6FinalWitnessPair {
+            $mail=[pscustomobject]@{Class=43;Subject='Synthetic';SenderEmailAddress='fake@example.test';To='';CC='';BCC='';Body='body';HTMLBody='<p>body</p>';ReceivedTime=[datetime]'2020-01-01';SentOn=[datetime]'2020-01-01';UnRead=$false;Importance=1;Sensitivity=0;Categories='A';Recipients=[pscustomobject]@{Count=0};Attachments=[pscustomobject]@{Count=0};Size=1234}
+            $original=Get-OPA265ARCH2bMailSemanticWitness -Mail $mail -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -SkipEmptyAttachmentWorkspace
+            [pscustomobject]@{Mail=$mail;Original=$original;Review=[pscustomobject]@{Status='StillHeld';Reasons=@('ARCHIVE_ITEM_NOT_VERIFIED')}}
+        }
+    }
+    BeforeEach {Mock Get-OPAInternetMessageId {'<synthetic@example.test>'}}
+    It 'releases only explicit preclaim source changes with the existing cooldown' {
+        $stamp=[datetimeoffset]'2026-12-02T12:00:00+00:00'
+        foreach($message in @('ARCH4 source item disappeared before claim.','ARCH6f3a selected item class changed.','ARCH8e6 source item could not be reopened before claim.','ARCH8e6 source folder unavailable before claim.')){
+            Get-OPAARCH6DeferredReason -Message $message | Should -BeExactly SourcePlanChanged
+            $row=[pscustomobject]@{Reason='SourcePlanChanged';Message=$message;Time=$stamp.ToString('o')}
+            (Get-OPAARCH8c7RetryDecision -Rows @($row) -NowUtc $stamp.AddMinutes(29)).Eligible | Should -BeFalse
+            (Get-OPAARCH8c7RetryDecision -Rows @($row) -NowUtc $stamp.AddMinutes(30)).Eligible | Should -BeTrue
+        }
+        Get-OPAARCH6DeferredReason -Message 'ARCH6f3a source folder unavailable.' | Should -BeNullOrEmpty
+    }
+    It 'records an exact original full witness match as read-only Reverified' {
+        $f=New-ARCH8e6FinalWitnessPair
+        $r=Get-OPAARCH8e6HeldObservation -ReviewRow $f.Review -Original $f.Original -Observed $f.Original
+        $r.Status | Should -BeExactly Reverified
+        $r.MoveInvocations | Should -Be 0
+        $r.IndexChanged | Should -BeFalse
+        $r.OriginalEvidenceChanged | Should -BeFalse
+    }
+    It 'separates read state and category differences without promoting them' {
+        $f=New-ARCH8e6FinalWitnessPair
+        $f.Mail.UnRead=$true;$f.Mail.Categories='B'
+        $observed=Get-OPA265ARCH2bMailSemanticWitness -Mail $f.Mail -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -SkipEmptyAttachmentWorkspace
+        $r=Get-OPAARCH8e6HeldObservation -ReviewRow $f.Review -Original $f.Original -Observed $observed
+        $r.Status | Should -BeExactly ArchivePresentMetadataDrift
+        $r.IssueCodes | Should -Contain DifferentUnRead
+        $r.IssueCodes | Should -Contain DifferentCategoriesSha256
+        (Compare-OPA265ARCH2bMailSemanticWitness -Source $f.Original -Destination $observed).CriticalContentMatches | Should -BeFalse
+    }
+    It 'keeps body or subject changes as content differences even with mutable metadata drift' {
+        $f=New-ARCH8e6FinalWitnessPair
+        $f.Mail.UnRead=$true;$f.Mail.Subject='Changed';$f.Mail.Body='other'
+        $observed=Get-OPA265ARCH2bMailSemanticWitness -Mail $f.Mail -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -SkipEmptyAttachmentWorkspace
+        $r=Get-OPAARCH8e6HeldObservation -ReviewRow $f.Review -Original $f.Original -Observed $observed
+        $r.Status | Should -BeExactly ArchivePresentContentMismatch
+        $r.IssueCodes | Should -Contain DifferentSubjectSha256
+    }
+    It 'never promotes a suspect original baseline even with readable present archive content' {
+        $f=New-ARCH8e6FinalWitnessPair
+        $f.Mail.SenderEmailAddress='';$f.Mail.Body='';$f.Mail.HTMLBody=''
+        $suspect=Get-OPA265ARCH2bMailSemanticWitness -Mail $f.Mail -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -SkipEmptyAttachmentWorkspace
+        (Get-OPAARCH8e6HeldObservation -ReviewRow $f.Review -Original $suspect -Observed $f.Original).Status | Should -BeExactly ArchivePresentOriginalWitnessSuspect
+        (Get-OPAARCH8e6HeldObservation -ReviewRow $f.Review -Original $suspect -Observed $suspect).Status | Should -BeExactly StillHeld
+    }
+    It 'never treats source presence, a stale archive identity or incomplete review as successful' {
+        $f=New-ARCH8e6FinalWitnessPair
+        foreach($reason in @('STILL_IN_SOURCE','STALE_ARCHIVE_ENTRYID_VERIFIED_BY_FINGERPRINT')){
+            $f.Review.Reasons=@($reason)
+            (Get-OPAARCH8e6HeldObservation -ReviewRow $f.Review -Original $f.Original -Observed $f.Original).Status | Should -BeExactly StillHeld
+        }
+        $f.Review.Status='ReviewIncomplete';$f.Review.Reasons=@()
+        (Get-OPAARCH8e6HeldObservation -ReviewRow $f.Review -Original $f.Original -Observed $f.Original).Status | Should -BeExactly StillHeld
+    }
+    It 'rechecks readiness after a known attach race and never dispatches Move' {
+        $script:e6Ready=0;$script:e6Attach=0;$script:e6Delay=0;$script:e6Notice=0
+        $r=Invoke-OPAARCH8e6ReadyAttach -Ready {$script:e6Ready++;[pscustomobject]@{Identity='10:20'}} -Attach {
+            $script:e6Attach++
+            if($script:e6Attach -eq 1){throw 'ARCH7b running Outlook is not registered in ROT; no activation attempted.'}
+            [pscustomobject]@{ProfileName='Outlook'}
+        } -Delay {$script:e6Delay++} -OnRetry {param($decision) $decision.ReadinessReason | Should -BeExactly AttachReadinessRace;$script:e6Notice++}
+        $r.Session.ProfileName | Should -BeExactly Outlook
+        $r.Retried | Should -BeTrue
+        $script:e6Ready | Should -Be 2
+        $script:e6Attach | Should -Be 2
+        $script:e6Delay | Should -Be 1
+        $script:e6Notice | Should -Be 1
+    }
+    It 'does not retry profile mismatch, unsafe readiness or unrecognized exceptions' {
+        {Invoke-OPAARCH8e6ReadyAttach -Ready {[pscustomobject]@{Identity='10:20'}} -Attach {throw 'Wrong profile'} -Delay {throw 'unexpected retry'}} | Should -Throw '*Wrong profile*'
+        {Invoke-OPAARCH8e6ReadyAttach -Ready {throw 'ARCH8c5 unsafe session or group; exit code 41'} -Attach {throw 'unexpected attach'} -Delay {throw 'unexpected retry'}} | Should -Throw '*unsafe session or group*'
+    }
+    It 'captures the first wait reason and HRESULT with no raw provider details' {
+        $script:e6Probes=0;$script:e6WaitData=$null
+        $r=Wait-OPAARCH8c5Outlook -Probe {
+            $script:e6Probes++
+            if($script:e6Probes -eq 1){[pscustomobject]@{Status='OutlookNotReady';ExitCode=40;MayInvokeAuto=$false;ReadinessReason='OutlookRotUnavailable';HResult=-2147221021}}
+            else{[pscustomobject]@{ExitCode=0;MayInvokeAuto=$true;ProcessId=10;ProcessStartUtcTicks=20}}
+        } -Delay {} -OnWait {param($decision) $script:e6WaitData=Get-OPAARCH8e6WaitDiagnostic -Decision $decision}
+        $r.Waited | Should -BeTrue
+        $script:e6WaitData.ReadinessReason | Should -BeExactly OutlookRotUnavailable
+        $script:e6WaitData.HResult | Should -Be -2147221021
+    }
+}

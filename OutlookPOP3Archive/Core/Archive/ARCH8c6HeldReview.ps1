@@ -27,3 +27,32 @@ function Get-OPAARCH8c6HeldReviewRows {
         [pscustomobject]@{SourceEntryId=$id;ArchiveEntryId=[string]$row.ArchiveEntryId;ArchivePst=[string]$row.ArchivePst;Status=$status;Reasons=@($failures[$id]);OriginalWitnessSuspect=$suspect}
     }
 }
+
+# Read-only disposition for an exact recorded archive identity/route.
+# The caller must have completed original journal and source absence checks.
+# This never authorizes Move, rewrites a sealed Held disposition or adds an index row.
+function Get-OPAARCH8e6HeldObservation {
+    [CmdletBinding()]
+    param([object]$ReviewRow,[object]$Original,[object]$Observed)
+    $status='StillHeld'
+    $issues=@()
+    $eligible=($ReviewRow.Status -ceq 'StillHeld' -and
+        @($ReviewRow.Reasons | Where-Object {$_ -and $_ -cne 'ARCHIVE_ITEM_NOT_VERIFIED'}).Count -eq 0)
+    if($eligible -and (Test-OPA265ARCH2bWitnessSchema -Witness $Original) -and (Test-OPA265ARCH2bWitnessSchema -Witness $Observed)){
+        $comparison=Compare-OPA265ARCH2bMailSemanticWitness -Source $Original -Destination $Observed
+        $issues=@($comparison.IssueCodes)
+        $suspect=(Test-OPAARCH8c6SuspectWitness -Witness $Original)
+        $observedSuspect=(Test-OPAARCH8c6SuspectWitness -Witness $Observed)
+        if($suspect -and -not $observedSuspect){$status='ArchivePresentOriginalWitnessSuspect'}
+        elseif(-not $suspect -and -not $observedSuspect){
+            if($comparison.CriticalContentMatches){$status='Reverified'}
+            elseif($issues.Count -gt 0 -and @($issues | Where-Object {$_ -cnotin @('DifferentUnRead','DifferentCategoriesSha256')}).Count -eq 0){
+                # These differences may be normal user actions; attribution is
+                # not proven. Keep Held and do not relax the original verifier.
+                $status='ArchivePresentMetadataDrift'
+            }
+            else{$status='ArchivePresentContentMismatch'}
+        }
+    }
+    [pscustomobject]@{Status=$status;IssueCodes=$issues;MoveInvocations=0;OriginalEvidenceChanged=$false;IndexChanged=$false}
+}

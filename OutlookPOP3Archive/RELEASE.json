@@ -12,6 +12,7 @@
     "AutoWorkerEnabled": false
   },
   "Highlights": [
+    "ARCH8e6-Final DEV: safe preclaim source drift, exact read-only Held recheck and metadata distinction, bounded attach-only readiness race retry; 5094 expected tests.",
     "ARCH8e5abcd DEV: mixed Table row guards, embedded MailItem proof and exact historical type-5 retry, preclaim plan drift, launcher diagnostics; 5085 expected tests.",
     "ARCH8e5ab DEV: bounded local Table ranking, global live hydration, full original fallback; scoped text SHA reuse and witness phase metrics; 5077 expected tests.",
     "ARCH8e6a DEV: no lifetime cap for proven temporary pre-Move deferrals; retain 30-minute cooldown, ordinary-first selection, terminal exclusions and original evidence; 5069 expected tests.",
@@ -153,7 +154,7 @@
     "BW4k7v2aRealOutlookProviderBehaviorVerified": false,
     "BW4k7v2aProductionWorkerEnabled": false,
     "ExpectedTestContainers": 168,
-    "ExpectedPesterTests": 5085,
+    "ExpectedPesterTests": 5094,
     "ControlledJournalResolutionOptIn": true,
     "BoundedWorkerCanaryDevOptIn": true,
     "BoundedWorkerCanaryReadOnly": true,
