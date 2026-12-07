@@ -1719,6 +1719,13 @@ catch {
         $transientStatus=if($failure -cin @('ARCH8c8 selection incomplete; fresh selection required.','ARCH8c8 selection collection unavailable.','ARCH6 candidate selection incomplete; no automatic exhaustion or new Move.')){'SelectionIncomplete'}
             elseif($failure -cin @('ARCH7b running Outlook is not registered in ROT; no activation attempted.','ARCH7b existing Outlook profile unavailable; no Logon attempted.','ARCH7b Outlook process identity changed; preserve pending, never restart Outlook.','Outlook MAPI namespace is unavailable.')){'OutlookUnavailable'}
         if($transientStatus){
+            if($transientStatus -ceq 'OutlookUnavailable'){
+                # Best effort, no second COM attach and no changes to recovery classification.
+                try{
+                    $context=& (Join-Path $PSScriptRoot 'Core/Diagnostics/Test-OPAOutlookContext.ps1') -SkipRotProbe
+                    Write-Host ('OPA COM context: '+(ConvertTo-Json -InputObject $context -Compress))
+                }catch{}
+            }
             [pscustomobject]@{Schema='2.6.5-ARCH8c8.Transient.1';Status=$transientStatus;ProductionReady=$false}
             return
         }

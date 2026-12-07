@@ -12,6 +12,7 @@
     "AutoWorkerEnabled": false
   },
   "Highlights": [
+    "SAFE-STABLE-RC1 DEV: context-only COM diagnostics, Russian operational guides, separate release job; 5113 expected tests; production closed.",
     "ARCH8e8-Final DEV: read-only original Items/GetTable parity and recovery trace diagnostics; targeted acceptance runbook; 5109 expected tests.",
     "ARCH8e7 DEV: opt-in interactive periodic task via existing group bootstrap and daily auxiliary retention; 5103 expected tests.",
     "ARCH8e6-Final DEV: safe preclaim source drift, exact read-only Held recheck and metadata distinction, bounded attach-only readiness race retry; 5094 expected tests.",
@@ -156,7 +157,7 @@
     "BW4k7v2aRealOutlookProviderBehaviorVerified": false,
     "BW4k7v2aProductionWorkerEnabled": false,
     "ExpectedTestContainers": 168,
-    "ExpectedPesterTests": 5109,
+    "ExpectedPesterTests": 5113,
     "ControlledJournalResolutionOptIn": true,
     "BoundedWorkerCanaryDevOptIn": true,
     "BoundedWorkerCanaryReadOnly": true,

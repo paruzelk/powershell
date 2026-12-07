@@ -318,3 +318,31 @@ Describe 'ARCH8e7 periodic policy and least-privilege task' {
         $h | Should -Match 'ValueName PeriodicMinutes'
     }
 }
+
+Describe 'SAFE-STABLE RC context diagnosis only' {
+    BeforeAll {
+        . (Join-Path $script:gRoot 'Core/Diagnostics/OPAOutlookContext.ps1')
+    }
+    It 'distinguishes elevated shell from ordinary same-session Outlook' {
+        Get-OPAContextDiagnosticStatus -Desktop51 $true -Sta $true -Interactive $true -SessionId 1 -Elevated $true -SameSessionCount 1 -OtherSessionCount 0 | Should -BeExactly ElevatedPowerShell
+        Get-OPAContextDiagnosticStatus -Desktop51 $true -Sta $true -Interactive $true -SessionId 1 -Elevated $false -SameSessionCount 1 -OtherSessionCount 0 | Should -BeExactly SameSessionOutlookObserved
+    }
+    It 'distinguishes other sessions, absence and unknown enumeration' {
+        Get-OPAContextDiagnosticStatus -Desktop51 $true -Sta $true -Interactive $true -SessionId 1 -SameSessionCount 0 -OtherSessionCount 1 | Should -BeExactly OutlookOnlyInOtherSessions
+        Get-OPAContextDiagnosticStatus -Desktop51 $true -Sta $true -Interactive $true -SessionId 1 -SameSessionCount 0 -OtherSessionCount 0 | Should -BeExactly OutlookNotObserved
+        Get-OPAContextDiagnosticStatus -Desktop51 $true -Sta $true -Interactive $true -SessionId 1 -SameSessionCount -1 -OtherSessionCount -1 | Should -BeExactly ProcessEnumerationUnavailable
+    }
+    It 'distinguishes invalid shell, noninteractive session and ambiguous process count' {
+        Get-OPAContextDiagnosticStatus -Desktop51 $true -Sta $false -Interactive $true -SessionId 1 | Should -BeExactly PowerShellContextMismatch
+        Get-OPAContextDiagnosticStatus -Desktop51 $true -Sta $true -Interactive $false -SessionId 0 | Should -BeExactly NonInteractiveSession
+        Get-OPAContextDiagnosticStatus -Desktop51 $true -Sta $true -Interactive $true -SessionId 1 -SameSessionCount 2 | Should -BeExactly AmbiguousOutlookProcesses
+    }
+    It 'keeps diagnostic optional, attach-only, and outside result contract' {
+        $s=[IO.File]::ReadAllText((Join-Path $script:gRoot 'Core/Diagnostics/Test-OPAOutlookContext.ps1'))
+        $s | Should -Match 'GetActiveObject'
+        $s | Should -Not -Match 'New-Object\s+-ComObject|Start-Process|Stop-Process|\.Move\(|\.Logon\(|Set-ItemProperty'
+        $m=[IO.File]::ReadAllText((Join-Path $script:gRoot 'OutlookPOP3Archive.ps1'))
+        $m | Should -Match 'Test-OPAOutlookContext\.ps1''\) -SkipRotProbe'
+        $m | Should -Match 'Schema=''2\.6\.5-ARCH8c8\.Transient\.1'';Status=\$transientStatus;ProductionReady=\$false'
+    }
+}

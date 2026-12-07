@@ -1,4 +1,36 @@
-﻿# OutlookPOP3Archive — 2.6.3-PREVIEW1 / ARCH8b1 DEV
+﻿# OutlookPOP3Archive — SAFE-STABLE RC1 (DEV)
+
+## Быстрый старт
+
+Архивация старой POP3-почты в локальные PST по годам/кварталам/месяцам. Windows PowerShell 5.1 STA, классический Outlook 2016–2019, обычный пользовательский сеанс. Только явно согласованный пилот; не production-релиз. Перед запуском: резервная копия, точный POP3 PST, проверенный ZIP.
+
+- [Руководство пользователя](docs/USER-GUIDE.md) — ручной и Auto, выбор срока, Compact.
+- [Руководство администратора](docs/ADMIN-GUIDE.md) — RDS/AD/GPO, Update, Task Scheduler.
+- [Диагностика](docs/TROUBLESHOOTING.md) — COM, Pending, Deferred, Held.
+- [CLI](docs/CLI-REFERENCE.md) — параметры и ограничения.
+- [Аудит RC1](docs/SAFE-STABLE-RC1-AUDIT.md).
+
+~~~powershell
+$opts = @{
+    SourcePst = 'C:\Users\User\Documents\Outlook Files\user@example.com.pst'
+    ProfileName = 'Outlook'
+    ConfirmTestArchive = $true
+    ConfirmLiveOutlookVerification = $true
+    ConfirmDevLongArchive = $true
+    IncludeRootMail = $true
+    OlderThanMonths = 12
+    ArchiveGrouping = 'YearQuarter'
+    BatchSize = 500
+    MaxBatches = 1
+}
+.\Core\Diagnostics\Test-OPAOutlookContext.ps1
+.\Invoke-OPALiveArchiveBatches.ps1 @opts -WhatIf
+.\Invoke-OPALiveArchiveBatches.ps1 @opts
+~~~
+
+Дальше — исторические DEV записи, не актуальные инструкции запуска.
+
+## История разработки
 
 ## Актуальный запуск и документация
 
