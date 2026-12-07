@@ -14,6 +14,7 @@ param(
     [ValidateRange(1,500)][int]$BatchSize=500,
     [ValidateRange(0,100)][int]$AutoDevMaxBatches=0,
     [ValidateRange(0,60)][int]$OutlookWaitMinutes=20,
+    [ValidateSet(0,30)][int]$PeriodicMinutes,
     [switch]$ConfirmDomainDeployment
 )
 $ErrorActionPreference='Stop'
@@ -59,6 +60,7 @@ $group=$null
 try{$group=Get-ADGroup -Identity $GroupName @ad}catch [Microsoft.ActiveDirectory.Management.ADIdentityNotFoundException]{}
 if($group -and ($group.SamAccountName -ine $GroupName -or [string]$group.GroupCategory -ne 'Security' -or -not $group.SID.Value.StartsWith($d.DomainSID.Value+'-',[StringComparison]::Ordinal))){throw 'ARCH8b1 existing group is not the expected domain security group.'}
 $settings=[ordered]@{Domain=$d.DNSRoot;DeploymentId=$scope;GroupSid=if($group){$group.SID.Value}else{''};BatchSize=$BatchSize;MaxBatches=$AutoDevMaxBatches;OlderThanMonths=$OlderThanMonths;ArchiveGrouping=$ArchiveGrouping;OutlookWaitMinutes=$OutlookWaitMinutes}
+if($PSBoundParameters.ContainsKey('PeriodicMinutes')){$settings['PeriodicMinutes']=$PeriodicMinutes}
 $plan=[pscustomobject]@{Status='Plan';Mode=$Mode;Domain=$d.DNSRoot;TargetOU=$ou.DistinguishedName;Hosts=$hostNames;GroupName=$GroupName;GroupExists=($null -ne $group);GroupSid=$settings.GroupSid;GpoName=$GpoName;GpoExists=($null -ne $gpo);DeploymentId=$scope;Settings=$settings;ProductionReady=$false}
 if($WhatIfPreference){$plan;return}
 $hostAction=Join-Path $PSScriptRoot 'Core/Runtime/Invoke-OPAARCH8b1Host.ps1'
@@ -146,6 +148,8 @@ if($Mode -in @('Install','Update','Repair')){
     foreach($name in @('BatchSize','MaxBatches','OlderThanMonths','OutlookWaitMinutes')){
         [void](Set-GPRegistryValue -Guid $gpo.Id -Key $policyKey -ValueName $name -Type DWord -Value ([int]$settings[$name]) @gp)
     }
+    # Explicit opt-in/rollback; normal Update preserves existing periodic policy.
+    if($settings.Contains('PeriodicMinutes')){[void](Set-GPRegistryValue -Guid $gpo.Id -Key $policyKey -ValueName PeriodicMinutes -Type DWord -Value ([int]$settings.PeriodicMinutes) @gp)}
     [void](Set-GPRegistryValue -Guid $gpo.Id -Key $runKey -ValueName $valueName -Type String -Value $command @gp)
     $link=@((Get-GPInheritance -Target $ou.DistinguishedName @gp).GpoLinks | Where-Object {$_.GpoId -eq $gpo.Id})
     if($link.Count -eq 0){[void](New-GPLink -Guid $gpo.Id -Target $ou.DistinguishedName -LinkEnabled Yes -Enforced No @gp)}

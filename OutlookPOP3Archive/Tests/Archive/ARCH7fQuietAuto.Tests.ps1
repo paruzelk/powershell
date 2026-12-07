@@ -84,3 +84,50 @@ Describe 'ARCH7f DEV diagnostics and safe pacing' {
         {& $main -Mode Analyze -Quiet -WhatIf} | Should -Throw '*options require ConfirmDevAutoArchive*'
     }
 }
+
+Describe 'ARCH8e7 bounded auxiliary retention' {
+    BeforeAll {
+        . (Join-Path $script:fRoot 'Core/Runtime/ARCH8e7Maintenance.ps1')
+        function New-ARCH8e7Log {
+            param([string]$Directory,[string]$Name,[string]$Content,[int]$Age)
+            $path=Join-Path $Directory $Name
+            [IO.File]::WriteAllText($path,$Content,[Text.UTF8Encoding]::new($false))
+            [IO.File]::SetLastWriteTimeUtc($path,([datetime]'2026-12-07T00:00:00Z').AddDays(-$Age))
+            return $path
+        }
+    }
+    It 'rotates only completed quiet logs and terminal errors at separate ages' {
+        $d=Join-Path $TestDrive 'OutlookPOP3Archive-ARCH7f'
+        [void][IO.Directory]::CreateDirectory($d)
+        $ok=New-ARCH8e7Log $d ('ARCH7f-'+('a'*32)+'.complete.jsonl') '{"Phase":"Completed","Data":{"ExitCode":0}}' 31
+        $err=New-ARCH8e7Log $d ('ARCH7f-'+('b'*32)+'.jsonl') '{"Phase":"Failed"}' 91
+        $recent=New-ARCH8e7Log $d ('ARCH7f-'+('c'*32)+'.jsonl') '{"Phase":"Failed"}' 40
+        $unfinished=New-ARCH8e7Log $d ('ARCH7f-'+('d'*32)+'.jsonl') '{"Phase":"Start"}' 120
+        $evidence=New-ARCH8e7Log $d 'DuplicateIndex.jsonl' '{"Phase":"Failed"}' 120
+        Remove-OPAARCH8e7AuxiliaryDiagnostics -Directory $d -Kind Quiet -NowUtc ([datetime]'2026-12-07T00:00:00Z')
+        foreach($path in @($ok,$err)){[IO.File]::Exists($path) | Should -BeFalse}
+        foreach($path in @($recent,$unfinished,$evidence)){[IO.File]::Exists($path) | Should -BeTrue}
+    }
+    It 'rotates launcher terminal results once per UTC day without deleting active or incomplete logs' {
+        $d=Join-Path $TestDrive 'OutlookPOP3Archive-Logon'
+        [void][IO.Directory]::CreateDirectory($d)
+        $ok=New-ARCH8e7Log $d ('launch-'+('a'*32)+'.jsonl') '{"Phase":"Exit","ExitCode":0}' 40
+        $active=New-ARCH8e7Log $d ('launch-'+('b'*32)+'.jsonl') '{"Phase":"Exit","ExitCode":30}' 100
+        $unfinished=New-ARCH8e7Log $d ('launch-'+('c'*32)+'.jsonl') '{"Phase":"Start"}' 100
+        $fs=[IO.FileStream]::new($active,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::Read)
+        try{Remove-OPAARCH8e7AuxiliaryDiagnostics -Directory $d -Kind Launcher -NowUtc ([datetime]'2026-12-07T00:00:00Z')}finally{$fs.Dispose()}
+        [IO.File]::Exists($ok) | Should -BeFalse
+        [IO.File]::Exists($active) | Should -BeTrue
+        [IO.File]::Exists($unfinished) | Should -BeTrue
+        $new=New-ARCH8e7Log $d ('launch-'+('d'*32)+'.jsonl') '{"Phase":"Exit","ExitCode":0}' 40
+        Remove-OPAARCH8e7AuxiliaryDiagnostics -Directory $d -Kind Launcher -NowUtc ([datetime]'2026-12-07T12:00:00Z')
+        [IO.File]::Exists($new) | Should -BeTrue
+        Remove-OPAARCH8e7AuxiliaryDiagnostics -Directory $d -Kind Launcher -NowUtc ([datetime]'2026-12-08T00:00:00Z')
+        [IO.File]::Exists($new) | Should -BeFalse
+    }
+    It 'rejects transaction roots even if a log has a matching name' {
+        $d=Join-Path $TestDrive 'OutlookPOP3Archive-Transactions'
+        [void][IO.Directory]::CreateDirectory($d)
+        {Remove-OPAARCH8e7AuxiliaryDiagnostics -Directory $d -Kind Quiet} | Should -Throw '*unsafe diagnostic root*'
+    }
+}

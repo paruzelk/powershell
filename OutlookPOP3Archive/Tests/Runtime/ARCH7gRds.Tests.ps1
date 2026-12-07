@@ -266,3 +266,55 @@ Describe 'ARCH8b1 domain deployment planning and safety boundaries' {
         $h | Should -Not -Match 'Stop-Process|Remove-Item.*\.pst|Remove-Item.*Transactions'
     }
 }
+
+Describe 'ARCH8e7 periodic policy and least-privilege task' {
+    BeforeAll {
+        . (Join-Path $script:gRoot 'Core/Runtime/ARCH8e7Maintenance.ps1')
+        $script:e7Id='a'*64
+        $script:e7Task=New-OPAARCH8e7TaskDefinition -UserSid $script:gSid -DeploymentId $script:e7Id -ProgramFiles 'C:\Program Files' -WindowsDirectory 'C:\Windows'
+    }
+    It 'defaults to the original logon path and does not dispatch stale periodic tasks' {
+        $p=[pscustomobject]@{DeploymentId=$script:e7Id}
+        Get-OPAARCH8e7LaunchMode -Policy $p -ActualSid $script:gSid | Should -BeExactly Logon
+        Get-OPAARCH8e7LaunchMode -Policy $p -ScheduledRun -ActualSid $script:gSid -TaskUserSid $script:gSid -TaskDeploymentId $script:e7Id | Should -BeExactly Disabled
+    }
+    It 'opts in only with explicit policy and pins scheduled user and deployment' {
+        $p=[pscustomobject]@{DeploymentId=$script:e7Id;PeriodicMinutes=30}
+        Get-OPAARCH8e7LaunchMode -Policy $p -ActualSid $script:gSid | Should -BeExactly Bootstrap
+        Get-OPAARCH8e7LaunchMode -Policy $p -ScheduledRun -ActualSid $script:gSid -TaskUserSid $script:gSid -TaskDeploymentId $script:e7Id | Should -BeExactly Scheduled
+        {Get-OPAARCH8e7LaunchMode -Policy $p -ScheduledRun -ActualSid $script:gSid -TaskUserSid 'S-1-5-21-111-222-333-9999' -TaskDeploymentId $script:e7Id} | Should -Throw '*identity mismatch*'
+        $p.PeriodicMinutes=15
+        {Get-OPAARCH8e7LaunchMode -Policy $p} | Should -Throw '*invalid periodic policy*'
+    }
+    It 'plans a daily repeating hidden interactive task without an execution timeout' {
+        $x=([xml]$script:e7Task.TaskXml).Task
+        $x.Triggers.CalendarTrigger.Repetition.Interval | Should -BeExactly PT30M
+        $x.Triggers.CalendarTrigger.Repetition.StopAtDurationEnd | Should -BeExactly 'false'
+        $x.Principals.Principal.LogonType | Should -BeExactly InteractiveToken
+        $x.Principals.Principal.RunLevel | Should -BeExactly LeastPrivilege
+        $x.Settings.MultipleInstancesPolicy | Should -BeExactly IgnoreNew
+        $x.Settings.ExecutionTimeLimit | Should -BeExactly PT0S
+        $x.Settings.Hidden | Should -BeExactly 'true'
+        $script:e7Task.Arguments | Should -Match '-ScheduledRun -TaskUserSid'
+        $script:e7Task.Registered | Should -BeFalse
+    }
+    It 'checks exact task identity and rejects action or repetition collisions' {
+        Test-OPAARCH8e7TaskDefinition -Expected $script:e7Task -TaskXml $script:e7Task.TaskXml | Should -BeTrue
+        foreach($xml in @($script:e7Task.TaskXml.Replace('PT30M','PT1M'),$script:e7Task.TaskXml.Replace('IgnoreNew','Parallel'),$script:e7Task.TaskXml.Replace('LeastPrivilege','HighestAvailable'),$script:e7Task.TaskXml.Replace('-ScheduledRun','-OtherRun'))){
+            Test-OPAARCH8e7TaskDefinition -Expected $script:e7Task -TaskXml $xml | Should -BeFalse
+        }
+    }
+    It 'rejects non-user SID or ambiguous installation path' {
+        {New-OPAARCH8e7TaskDefinition -UserSid 'S-1-5-18' -DeploymentId $script:e7Id -ProgramFiles 'C:\Program Files' -WindowsDirectory 'C:\Windows'} | Should -Throw '*identity*'
+        {New-OPAARCH8e7TaskDefinition -UserSid $script:gSid -DeploymentId $script:e7Id -ProgramFiles '\\server\share' -WindowsDirectory 'C:\Windows'} | Should -Throw '*directory*'
+    }
+    It 'keeps registration behind the existing policy group and deployment lease' {
+        $s=[IO.File]::ReadAllText((Join-Path $script:gRoot 'Core/Runtime/Start-OPAArchiveAtLogon.ps1'))
+        $s.IndexOf('deployment.lock') | Should -BeLessThan $s.IndexOf('Invoke-OPAARCH8e7PeriodicTask')
+        $s.IndexOf('$principal.IsInRole([Security.Principal.SecurityIdentifier]') | Should -BeLessThan $s.IndexOf('Invoke-OPAARCH8e7PeriodicTask')
+        $s | Should -Match 'PeriodicOutlookAbsent'
+        $h=[IO.File]::ReadAllText((Join-Path $script:gRoot 'Install-OPADomain.ps1'))
+        $h | Should -Match "ContainsKey\('PeriodicMinutes'\)"
+        $h | Should -Match 'ValueName PeriodicMinutes'
+    }
+}

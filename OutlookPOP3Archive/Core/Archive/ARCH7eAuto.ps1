@@ -409,7 +409,10 @@ function Invoke-OPAARCH7fQuietAuto {
     $arch7fExit=30
     try{
         Write-OPAARCH7fDiagnostic -Stream $arch7fStream -Phase Start -Data @{Pid=$PID;BatchSize=$AutoParameters.BatchSize;MaxBatchesPerSource=$AutoParameters.MaxBatchesPerSource;OlderThanMonths=$AutoParameters.OlderThanMonths;ArchiveGrouping=$AutoParameters.ArchiveGrouping;BatchDelaySeconds=$AutoParameters.BatchDelaySeconds;RetryDelaySeconds=$AutoParameters.RetryDelaySeconds}
-        try{Remove-OPAARCH7fExpiredDiagnostics -Directory $arch7fRoot -RetentionDays $RetentionDays}
+        try{
+            . (Join-Path $PSScriptRoot '../Runtime/ARCH8e7Maintenance.ps1')
+            Remove-OPAARCH8e7AuxiliaryDiagnostics -Directory $arch7fRoot -Kind Quiet -SuccessDays $RetentionDays -ErrorDays 90
+        }
         catch{Write-OPAARCH7fDiagnostic -Stream $arch7fStream -Phase RetentionWarning -Data @{Message=$_.Exception.Message}}
         $arch7fRecord={
             param($phase,$row,$data)

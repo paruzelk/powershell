@@ -1,5 +1,6 @@
 ﻿#requires -Version 5.1
-# Read-only group-filtered bootstrap; the shared lease protects managed runs.
+# Group-filtered bootstrap; the shared lease protects managed runs.
+param([switch]$ScheduledRun,[string]$TaskUserSid,[string]$TaskDeploymentId)
 $ErrorActionPreference='Stop'
 $lease=$null;$identity=$null;$launchLog=$null;$launchStage='PolicyRead';$launchExit=30;$launchHResult=0
 # Best-effort privacy-safe per-invocation diagnostic; never gates archiving.
@@ -50,6 +51,26 @@ try{
     if([int]$p.BatchSize -lt 1 -or [int]$p.BatchSize -gt 500 -or [int]$p.MaxBatches -lt 0 -or [int]$p.MaxBatches -gt 100 -or [int]$p.OlderThanMonths -lt 1 -or [int]$p.OlderThanMonths -gt 1200 -or [int]$p.OutlookWaitMinutes -lt 0 -or [int]$p.OutlookWaitMinutes -gt 60 -or [string]$p.ArchiveGrouping -cnotin @('Year','YearQuarter','YearMonth')){exit 30}
     $launchStage='Dispatcher'
     $root=Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'OutlookPOP3Archive'
+    . (Join-Path $root 'Core\Runtime\ARCH8e7Maintenance.ps1')
+    try{if($launchLog){Remove-OPAARCH8e7AuxiliaryDiagnostics -Directory ([IO.Path]::GetDirectoryName($launchLog)) -Kind Launcher}}catch{}
+    $mode=Get-OPAARCH8e7LaunchMode -Policy $p -ScheduledRun:$ScheduledRun -ActualSid $identity.User.Value -TaskUserSid $TaskUserSid -TaskDeploymentId $TaskDeploymentId
+    if($mode -ceq 'Disabled'){$launchStage='PeriodicDisabled';$launchExit=0;exit 0}
+    if($mode -ceq 'Bootstrap'){
+        $launchStage='PeriodicRegistration'
+        $definition=New-OPAARCH8e7TaskDefinition -UserSid $identity.User.Value -DeploymentId ([string]$p.DeploymentId) -ProgramFiles ([Environment]::GetFolderPath('ProgramFiles')) -WindowsDirectory $env:WINDIR
+        $dispatch=Invoke-OPAARCH8e7PeriodicTask -Definition $definition
+        if($dispatch.Status -ceq 'TaskDispatched'){$launchStage='PeriodicDispatched';$launchExit=0;exit 0}
+        if($dispatch.Status -cne 'FallbackLogon'){throw 'ARCH8e7 unexpected periodic task response.'}
+        Write-OPAARCH8e5dLaunchDiagnostic -Path $launchLog -Phase Fallback -Stage PeriodicRegistration -Code 30 -HResult $dispatch.HResult
+    }
+    if($mode -ceq 'Scheduled'){
+        # No persistent waiter for a scheduled launch when Outlook is closed.
+        $sessionId=[Diagnostics.Process]::GetCurrentProcess().SessionId
+        if(@(Get-Process -Name OUTLOOK -ErrorAction SilentlyContinue | Where-Object SessionId -eq $sessionId).Count -eq 0){
+            $launchStage='PeriodicOutlookAbsent';$launchExit=40;exit 40
+        }
+    }
+    $launchStage='Dispatcher'
     & (Join-Path $root 'Invoke-OPARdsAutoDev.ps1') -ConfirmDevAutoArchive -ConfirmDevGpoArchive -ArchiveGroupSid ([string]$p.GroupSid) -BatchSize ([int]$p.BatchSize) -AutoDevMaxBatches ([int]$p.MaxBatches) -OlderThanMonths ([int]$p.OlderThanMonths) -OutlookWaitMinutes ([int]$p.OutlookWaitMinutes) -ArchiveGrouping ([string]$p.ArchiveGrouping)
     $launchExit=$LASTEXITCODE
     exit $LASTEXITCODE
