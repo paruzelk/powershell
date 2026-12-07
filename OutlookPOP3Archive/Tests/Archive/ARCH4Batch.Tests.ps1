@@ -2971,3 +2971,58 @@ Describe 'ARCH8e6Final safe preclaim changes, read-only Held observations and re
         $script:e6WaitData.HResult | Should -Be -2147221021
     }
 }
+
+Describe 'ARCH8e8 acceptance diagnostics without a writer' {
+    BeforeAll {
+        . (Join-Path $script:root 'Core/Diagnostics/ARCH8e8Acceptance.ps1')
+        function New-ARCH8e8Folder {
+            $items=[pscustomobject]@{Count=2;Ids=@('A','B')}
+            $items | Add-Member ScriptMethod Item {param($i) [pscustomobject]@{EntryID=$this.Ids[$i-1]}}
+            [pscustomobject]@{Items=$items}
+        }
+        function New-ARCH8e8Trace {
+            $id='20261207-123456-abcdef01'
+            $r=[pscustomobject]@{Schema='2.6.5-ARCH4.Completed.1';Status='LiveInterruptedBatchRecovered';TransactionId=$id;Planned=3;Verified=2;Reconciled=2;Indexed=2;Deferred=0;DeferredRecorded=0;Unprocessed=1;MoveInvocations=0;PendingCleared=$true;OutlookRestartRequired=$false;MoveWorkerId=100;VerifyWorkerId=200;NaturalOutlookRestart=$true}
+            @([pscustomobject]@{Phase='ResumeWorker';Data=[pscustomobject]@{Exited=$true;ExitCode=0;WorkerId=200;Result=$r}},[pscustomobject]@{Phase='SupervisorCompleted';Data=[pscustomobject]@{Schema='2.6.5-ARCH7d.Supervisor.1';Status='RecoveredPendingBatch';ArchiveWorkers=0;ResumeWorkers=1;LastRecovery=$r}})
+        }
+    }
+    It 'observes exact EntryID parity using original Table reader' {
+        Mock Get-OPAARCH8e2SourceTable {
+            [pscustomobject]@{Count=2;Ids=$ExpectedSourceIds}
+        }
+        (Get-OPAARCH8e8FolderParity -Folder (New-ARCH8e8Folder)).Status | Should -BeExactly EqualObservedEntryIds
+    }
+    It 'distinguishes equal counts from different IDs' {
+        Mock Get-OPAARCH8e2SourceTable {
+            $set=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            [void]$set.Add('A')
+            [pscustomobject]@{Count=2;Ids=$set}
+        }
+        (Get-OPAARCH8e8FolderParity -Folder (New-ARCH8e8Folder)).Status | Should -BeExactly DifferentEntryIds
+    }
+    It 'reports failed Table read as incomplete not equal' {
+        Mock Get-OPAARCH8e2SourceTable {throw 'provider failure'}
+        (Get-OPAARCH8e8FolderParity -Folder (New-ARCH8e8Folder)).Status | Should -BeExactly TableReadIncomplete
+    }
+    It 'accepts matching verification-only recovery trace including unprocessed count' {
+        $rows=@(New-ARCH8e8Trace)
+        $r=Get-OPAARCH8e8RecoveryEvidence -Records $rows -TransactionId '20261207-123456-abcdef01'
+        $r.Status | Should -BeExactly RecoveryTraceConsistent
+        $r.ArchiveWorkers | Should -Be 0
+        $r.Unprocessed | Should -Be 1
+        $r.JournalOnly | Should -BeTrue
+    }
+    It 'rejects repeated Move or unequal reconciled count' {
+        $rows=@(New-ARCH8e8Trace)
+        $rows[0].Data.Result.MoveInvocations=1
+        (Get-OPAARCH8e8RecoveryEvidence -Records $rows -TransactionId '20261207-123456-abcdef01').Status | Should -BeExactly RecoveryEvidenceMismatch
+        $rows[0].Data.Result.MoveInvocations=0
+        $rows[0].Data.Result.Reconciled=1
+        (Get-OPAARCH8e8RecoveryEvidence -Records $rows -TransactionId '20261207-123456-abcdef01').Status | Should -BeExactly RecoveryEvidenceMismatch
+    }
+    It 'does not certify an incomplete or wrong transaction trace' {
+        $rows=@(New-ARCH8e8Trace)
+        (Get-OPAARCH8e8RecoveryEvidence -Records @($rows[0]) -TransactionId '20261207-123456-abcdef01').Status | Should -BeExactly RecoveryEvidenceIncomplete
+        (Get-OPAARCH8e8RecoveryEvidence -Records $rows -TransactionId '20261207-123456-abcdef02').Status | Should -BeExactly RecoveryEvidenceIncomplete
+    }
+}

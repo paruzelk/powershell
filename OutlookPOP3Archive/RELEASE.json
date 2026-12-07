@@ -12,6 +12,7 @@
     "AutoWorkerEnabled": false
   },
   "Highlights": [
+    "ARCH8e8-Final DEV: read-only original Items/GetTable parity and recovery trace diagnostics; targeted acceptance runbook; 5109 expected tests.",
     "ARCH8e7 DEV: opt-in interactive periodic task via existing group bootstrap and daily auxiliary retention; 5103 expected tests.",
     "ARCH8e6-Final DEV: safe preclaim source drift, exact read-only Held recheck and metadata distinction, bounded attach-only readiness race retry; 5094 expected tests.",
     "ARCH8e5abcd DEV: mixed Table row guards, embedded MailItem proof and exact historical type-5 retry, preclaim plan drift, launcher diagnostics; 5085 expected tests.",
@@ -155,7 +156,7 @@
     "BW4k7v2aRealOutlookProviderBehaviorVerified": false,
     "BW4k7v2aProductionWorkerEnabled": false,
     "ExpectedTestContainers": 168,
-    "ExpectedPesterTests": 5103,
+    "ExpectedPesterTests": 5109,
     "ControlledJournalResolutionOptIn": true,
     "BoundedWorkerCanaryDevOptIn": true,
     "BoundedWorkerCanaryReadOnly": true,
