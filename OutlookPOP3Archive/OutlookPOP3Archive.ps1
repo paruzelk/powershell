@@ -3,8 +3,36 @@ param(
     [ValidateSet('Auto','Analyze','Plan','Archive','Resume')]
     [string]$Mode = 'Analyze',
 
+    # ARCH7e DEV Auto only: every discovered POP3 PST must be approved for testing.
+    [switch]$ConfirmDevAutoArchive,
+    [switch]$ConfirmDevLongArchive,
+    [string]$LongArchiveSourcePst,
+    [string]$RdsArchiveGroupSid,
+    [ValidateRange(0,100)][int]$AutoDevMaxBatches=100,
+    [switch]$Quiet,
+    [ValidateRange(0,300)][int]$AutoBatchDelaySeconds=2,
+    [ValidateRange(5,300)][int]$AutoRecoveryDelaySeconds=5,
+    [ValidateRange(1,3650)][int]$AutoLogRetentionDays=30,
+
     [string]$ProfileName,
     [string]$Transaction,
+
+    # ARCH4 DEV: explicitly selected test POP3 PST; Archive + reconciliation-only Resume.
+    [string]$SourcePst,
+    [switch]$ConfirmTestArchive,
+    [switch]$ConfirmLiveOutlookVerification,
+    [switch]$RecoverLiveInterrupted,
+    [ValidateRange(0,9)][int]$ARCH7dInterruptAfterReturned=0,
+    [switch]$ConfirmComplexAttachments,
+    [string[]]$IncludeFolderPath,
+    [switch]$IncludeRootMail,
+    [string]$ImportDeferredTransaction,
+    [string]$HistoricalThreatEntryId,
+    [string]$HistoricalDetectionId,
+    [string]$HistoricalAttachmentName,
+    [switch]$RecoverInterrupted,
+    [ValidateRange(1,500)][int]$ExpectedInterruptedPlanned,
+    [ValidateRange(1,500)][int]$ExpectedInterruptedReturned,
     [switch]$WhatIf,
     [switch]$VerboseItems,
 
@@ -27,6 +55,8 @@ param(
 
     [ValidateRange(0.01,1000)]
     [double]$MaxArchivePstSizeGB = 10,
+
+    [switch]$DisableArchivePstSizeLimit,
 
     [ValidateRange(0,100)]
     [double]$SafetyMarginGB = 0.5,
@@ -72,10 +102,140 @@ param(
 
     # Stop Auto after consecutive verified batches without logical removal.
     [ValidateRange(1,1000)]
-    [int]$AutoMaxEmptyBatches = 2
+    [int]$AutoMaxEmptyBatches = 2,
+    # 2.6.5 read-only Archive/Resume Worker canary; exits before COM or PST changes.
+    [switch]$WorkerPilot,
+    [switch]$ConfirmDevWorkerPilot,
+    [ValidateRange(1,1)][int]$WorkerPilotMaxOperations = 1,
+    [ValidateRange(1,30)][int]$WorkerPilotTimeoutSeconds = 10,
+    [switch]$WorkerPilotKeepArtifacts,
+    # BW2: isolated read-only probe for ONE previously created synthetic fixture.
+    [switch]$WorkerPilotProbeSynthetic,
+    [string]$WorkerPilotRunId = '',
+    [string]$WorkerPilotSourcePst = '',
+    # BW2c: explicit size consent only for one read-only synthetic probe.
+    [switch]$WorkerPilotConfirmSourceSizeDifference,
+    [long]$WorkerPilotExpectedSourceSizeBytes = 0,
+    # BW4a OPTION B: explicit read-only one-Intent quarantine preflight.
+    [switch]$WorkerPilotReviewHistoricalFence,
+    [string]$WorkerPilotExpectedHistoricalJournalSha256 = '',
+    [switch]$WorkerPilotReviewPerItemFence,
+    [string]$WorkerPilotPrimaryPath = '',
+    [string]$WorkerPilotIndependentPath = '',
+    # BW4c: explicitly attach to already-running Outlook and read one exact mail twice.
+    [switch]$WorkerPilotReviewOutlookPerItem,
+    [string]$WorkerPilotCandidateFolderEntryId = '',
+    [string]$WorkerPilotCandidateEntryId = '',
+    [ValidateRange(1,5000)][int]$WorkerPilotMaxFolderItems = 1000,
+    # BW4d: independent read-only journal replay audit around existing BW4c Outlook capture.
+    [switch]$WorkerPilotReviewHistoryReplay,
+    # BW4e: explicitly pin an already observed disposable candidate; never a Worker/Move permit.
+    [switch]$WorkerPilotReviewFreshSynthetic,
+    [string]$WorkerPilotCandidateReviewId = '',
+    [string]$WorkerPilotExpectedCandidateInternetMessageId = '',
+    [string]$WorkerPilotExpectedCandidateSearchKeySha256 = '',
+    [string]$WorkerPilotExpectedCandidateContentFingerprintSha256 = '',
+    # BW4e2: explicit large-folder exact InternetMessageId DASL Restrict read-only path.
+    [switch]$WorkerPilotUseTargetedMessageIdReadOnly,
+    # BW4f: exact operator-disposable subject/body scope after full BW4e2 read-only audit.
+    [switch]$WorkerPilotReviewFreshFixtureScope,
+    [string]$WorkerPilotExpectedFreshTestId = ''
 )
 
 $ErrorActionPreference = 'Stop'
+
+# ARCH2a DEV safety: block all mutating modes before Outlook discovery,
+# PST mounting, claim creation or other file writes. Disabled diagnostic
+# worker integration flags do not disable the direct legacy COM writer.
+# Read-only Analyze and Plan remain available, but no production permit.
+. (Join-Path $PSScriptRoot 'Core/Archive/ARCH2aMoveOutcomeFence.ps1')
+if($ConfirmDevAutoArchive){
+    $allowed=@('Mode','ConfirmDevAutoArchive','ProfileName','Limit','AutoDevMaxBatches','OlderThanMonths','ArchiveGrouping','DisableStoragePolicy','DisableArchivePstSizeLimit','IncludeRootMail','DurabilityMode','AutoMaxResumeAttempts','WhatIf','Quiet','AutoBatchDelaySeconds','AutoRecoveryDelaySeconds','AutoLogRetentionDays','ConfirmDevLongArchive','LongArchiveSourcePst','RdsArchiveGroupSid')
+    foreach($key in $PSBoundParameters.Keys){if($key -notin $allowed){throw ('ARCH7e unsupported Auto DEV parameter: '+$key)}}
+    $devCap=if($ConfirmDevLongArchive){500}else{10}
+    $groupScope=$PSBoundParameters.ContainsKey('RdsArchiveGroupSid')
+    if($groupScope){
+        . (Join-Path $PSScriptRoot 'Core/Runtime/ARCH7gRds.ps1')
+        if(-not $ConfirmDevLongArchive -or -not $Quiet -or -not (Test-OPAARCH7gUserSid -Sid $RdsArchiveGroupSid) -or $PSBoundParameters.ContainsKey('LongArchiveSourcePst')){throw 'ARCH8b group scope requires explicit long Quiet Auto, a group SID and no pinned source.'}
+    }
+    if($ConfirmDevLongArchive){
+        if(-not $groupScope -and ([string]::IsNullOrWhiteSpace($LongArchiveSourcePst) -or $LongArchiveSourcePst -notmatch '^[A-Za-z]:\\' -or [IO.Path]::GetExtension($LongArchiveSourcePst) -ine '.pst')){throw 'ARCH8a exact local test source PST required.'}
+        if(-not $PSBoundParameters.ContainsKey('AutoDevMaxBatches')){$AutoDevMaxBatches=0}
+    }elseif($AutoDevMaxBatches -eq 0 -or $PSBoundParameters.ContainsKey('LongArchiveSourcePst')){throw 'ARCH8a unlimited or pinned source requires ConfirmDevLongArchive.'}
+    if($Mode -ne 'Auto' -or $OlderThanMonths -lt 1 -or $ArchiveGrouping -eq 'None' -or $Limit -gt $devCap -or $AutoMaxResumeAttempts -gt 10 -or
+       ($PSBoundParameters.ContainsKey('DisableStoragePolicy') -and -not $DisableStoragePolicy) -or
+       ($PSBoundParameters.ContainsKey('DisableArchivePstSizeLimit') -and -not $DisableArchivePstSizeLimit) -or
+       ($PSBoundParameters.ContainsKey('DurabilityMode') -and $DurabilityMode -ne 'Safe')){
+        if($ConfirmDevLongArchive){throw 'ARCH8a requires age-only Auto DEV, batch 1..500, Safe, disabled storage/archive size policy.'}
+        throw 'ARCH7e requires age-only Auto DEV, batch 1..10, Safe, disabled storage/archive size policy.'
+    }
+    $devBatch=if($Limit -eq 0){$devCap}else{$Limit}
+    $devRoot=if($PSBoundParameters.ContainsKey('IncludeRootMail')){[bool]$IncludeRootMail}else{$true}
+    if($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5 -or [Threading.Thread]::CurrentThread.GetApartmentState().ToString() -ne 'STA'){throw 'ARCH7e requires Windows PowerShell 5.1 STA.'}
+    if($WhatIf){
+        [pscustomobject]@{Schema='2.6.5-ARCH7e.WhatIf.1';Status='NoOutlookOrPersistentWrites';Mode='Auto';ProfileName=$ProfileName;BatchSize=$devBatch;MaxBatchesPerSource=$AutoDevMaxBatches;OlderThanMonths=$OlderThanMonths;ArchiveGrouping=$ArchiveGrouping;IncludeRootMail=$devRoot;DisableStoragePolicy=$true;DisableArchivePstSizeLimit=$true;DurabilityMode='Safe';AllDiscoveredPop3TestConsent=$true;Quiet=[bool]$Quiet;BatchDelaySeconds=$AutoBatchDelaySeconds;RecoveryDelaySeconds=$AutoRecoveryDelaySeconds;LogRetentionDays=$AutoLogRetentionDays;LongArchive=[bool]$ConfirmDevLongArchive;PinnedSourcePst=$LongArchiveSourcePst;RdsGroupScope=$groupScope;RdsArchiveGroupSid=$RdsArchiveGroupSid;ProductionReady=$false}
+        return
+    }
+    if($groupScope){$groupDecision=Get-OPAARCH8bRuntimeDecision -GroupSid $RdsArchiveGroupSid;if(-not $groupDecision.MayInvokeAuto){throw ('ARCH8b group/session rejected: '+$groupDecision.Status)}}
+    . (Join-Path $PSScriptRoot 'Core/Archive/ARCH7eAuto.ps1')
+    $arch7fOptions=@{ProjectRoot=$PSScriptRoot;ProfileName=$ProfileName;BatchSize=$devBatch;MaxBatchesPerSource=$AutoDevMaxBatches;OlderThanMonths=$OlderThanMonths;ArchiveGrouping=$ArchiveGrouping;IncludeRootMail=$devRoot;MaxResumeAttempts=$AutoMaxResumeAttempts;BatchDelaySeconds=$AutoBatchDelaySeconds;RetryDelaySeconds=$AutoRecoveryDelaySeconds}
+    if($ConfirmDevLongArchive){$arch7fOptions.ConfirmDevLongArchive=$true;$arch7fOptions.LongArchiveSourcePst=$LongArchiveSourcePst}
+    if($groupScope){$arch7fOptions.RdsArchiveGroupSid=$RdsArchiveGroupSid}
+    if($Quiet){Invoke-OPAARCH7fQuietAuto -AutoParameters $arch7fOptions -RetentionDays $AutoLogRetentionDays}
+    else{Invoke-OPAARCH7eAuto @arch7fOptions}
+    return
+}
+if($PSBoundParameters.ContainsKey('RdsArchiveGroupSid')){throw 'ARCH8b group scope requires explicit Auto DEV.'}
+if($PSBoundParameters.ContainsKey('LongArchiveSourcePst')){throw 'ARCH8a pinned source requires explicit Auto DEV.'}
+if($ConfirmDevLongArchive -and (-not $ConfirmTestArchive -or -not $ConfirmLiveOutlookVerification -or $Mode -notin @('Archive','Resume') -or $ARCH7dInterruptAfterReturned -gt 0)){throw 'ARCH8a explicit test live worker required.'}
+$devLiveCap=if($ConfirmDevLongArchive){500}else{10}
+if($PSBoundParameters.ContainsKey('AutoDevMaxBatches')){throw 'ARCH7e AutoDevMaxBatches requires ConfirmDevAutoArchive.'}
+foreach($arch7fKey in @('Quiet','AutoBatchDelaySeconds','AutoRecoveryDelaySeconds','AutoLogRetentionDays')){if($PSBoundParameters.ContainsKey($arch7fKey)){throw 'ARCH7f options require ConfirmDevAutoArchive.'}}
+if($HistoricalThreatEntryId -or $HistoricalDetectionId -or $HistoricalAttachmentName){
+    if(-not $ImportDeferredTransaction -or $HistoricalThreatEntryId -notmatch '^[0-9a-fA-F]{16,2048}$' -or $HistoricalDetectionId -notmatch '^\{?[0-9a-fA-F-]{36}\}?$' -or -not $HistoricalAttachmentName -or $HistoricalAttachmentName.Length -gt 1024){throw 'ARCH6f3c2 requires historical transaction, exact EntryID, DetectionID and attachment name.'}
+    [void][guid]::Parse($HistoricalDetectionId)
+}
+if($ARCH7dInterruptAfterReturned -gt 0 -and (-not $ConfirmTestArchive -or -not $ConfirmLiveOutlookVerification -or $Mode -ne 'Archive' -or $Limit -le $ARCH7dInterruptAfterReturned -or $Limit -gt 10)){throw 'ARCH7d controlled interruption requires explicit live Archive and 1..Limit-1 returned receipts.'}
+if($RecoverLiveInterrupted -and (-not $ConfirmLiveOutlookVerification -or $Mode -ne 'Resume')){throw 'ARCH7c requires explicit live Resume.'}
+if($ConfirmLiveOutlookVerification -and (-not $ConfirmTestArchive -or $Mode -notin @('Archive','Resume') -or $RecoverInterrupted -or $ImportDeferredTransaction -or $WorkerPilot -or ($Mode -eq 'Archive' -and ($Limit -lt 1 -or $Limit -gt $devLiveCap)) -or ($Mode -eq 'Resume' -and $Transaction -cnotmatch '^\d{8}-\d{6}-[a-f0-9]{8}$'))){throw 'ARCH7b explicit test live verification requires Archive 1..10 or exact Resume; no Auto or historical import.'}
+$arch4Requested = [bool]$ConfirmTestArchive -or $PSBoundParameters.ContainsKey('SourcePst') -or $ConfirmComplexAttachments -or $PSBoundParameters.ContainsKey('IncludeFolderPath') -or $IncludeRootMail -or $ImportDeferredTransaction -or $RecoverInterrupted -or $PSBoundParameters.ContainsKey('ExpectedInterruptedPlanned') -or $PSBoundParameters.ContainsKey('ExpectedInterruptedReturned')
+if ($arch4Requested) {
+    if (-not $ConfirmTestArchive -or [string]::IsNullOrWhiteSpace($SourcePst) -or
+        [string]::IsNullOrWhiteSpace($ProfileName) -or $Mode -notin @('Archive','Resume') -or
+        $WorkerPilot -or $ArchiveDeletedItems -or $ArchiveDrafts -or $ArchiveJunk -or
+        ($ConfirmComplexAttachments -and ($Mode -ne 'Archive' -or $Limit -gt 10)) -or
+        (($PSBoundParameters.ContainsKey('IncludeFolderPath') -or $IncludeRootMail) -and $Mode -ne 'Archive') -or
+        ($RecoverInterrupted -and ($Mode -ne 'Resume' -or $Transaction -cnotmatch '^\d{8}-\d{6}-[a-f0-9]{8}$' -or $ExpectedInterruptedReturned -lt 1 -or $ExpectedInterruptedReturned -ge $ExpectedInterruptedPlanned)) -or
+        (-not $RecoverInterrupted -and ($PSBoundParameters.ContainsKey('ExpectedInterruptedPlanned') -or $PSBoundParameters.ContainsKey('ExpectedInterruptedReturned'))) -or
+        ($ImportDeferredTransaction -and ($Mode -ne 'Archive' -or $ImportDeferredTransaction -cnotmatch '^\d{8}-\d{6}-[a-f0-9]{8}$')) -or
+        ($Mode -eq 'Archive' -and ($Limit -lt 1 -or $Limit -gt 500)) -or
+        ($Mode -eq 'Archive' -and -not [string]::IsNullOrWhiteSpace($Transaction))) {
+        throw 'ARCH4 requires Archive/Resume, explicit test PST, profile and -ConfirmTestArchive; Archive limit 1..500, excluded system folders stay excluded.'
+    }
+    if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5 -or
+        [Threading.Thread]::CurrentThread.GetApartmentState().ToString() -ne 'STA') {
+        throw 'ARCH4 requires Windows PowerShell 5.1 STA.'
+    }
+    if ($Mode -eq 'Archive' -and $OlderThanMonths -eq 0 -and -not $IgnoreAge) {
+        throw 'ARCH4 no-age archive requires explicit -IgnoreAge.'
+    }
+    $effectiveArchivePstSizeGB=$MaxArchivePstSizeGB
+    if($DisableArchivePstSizeLimit){
+        if($Mode -ne 'Archive' -or $PSBoundParameters.ContainsKey('MaxArchivePstSizeGB') -or $PSBoundParameters.ContainsKey('SafetyMarginGB')){throw 'ARCH6 disable archive size limit is Archive-only and mutually exclusive with explicit capacity options.'}
+        $effectiveArchivePstSizeGB=[double]::PositiveInfinity
+        $SafetyMarginGB=0
+    }
+    if ($Mode -eq 'Archive' -and ($MaxArchivePstSizeGB -le $SafetyMarginGB -or [double]::IsNaN($MaxArchivePstSizeGB) -or [double]::IsNaN($SafetyMarginGB))) {
+        throw 'ARCH6 archive PST maximum must exceed its safety margin.'
+    }
+    if ($WhatIf) {
+        [pscustomobject]@{Schema='2.6.5-ARCH4.WhatIf.1';Status='NoOutlookOrPersistentWrites';Mode=$Mode;SourcePst=$SourcePst;Limit=$Limit;ProductionReady=$false}
+        return
+    }
+} else {
+    if($DisableArchivePstSizeLimit){throw 'ARCH6 disable archive size limit requires explicit test archive.'}
+    [void](Assert-OPA265ARCH2aDevelopmentWriterClosed -Mode $Mode)
+}
 
 if (-not [string]::IsNullOrWhiteSpace($Transaction) -and $Mode -ne 'Resume') {
     throw '-Transaction can only be used with -Mode Resume. Specify -Mode Resume explicitly.'
@@ -86,6 +246,7 @@ if (-not [string]::IsNullOrWhiteSpace($Transaction) -and $Mode -ne 'Resume') {
 # remembered so Resume can honor the transaction's stored mode by default.
 $script:OPADurabilityModeExplicit = $PSBoundParameters.ContainsKey('DurabilityMode')
 $global:OPADurabilityMode = $DurabilityMode
+if($arch4Requested){$global:OPADurabilityMode='Safe'}
 
 $script:OPAAutoDefaultLimit = 500
 $script:OPAAutoTargetMinimum = $AutoTargetMinimum
@@ -110,10 +271,203 @@ if ($Mode -in @('Archive','Plan','Auto') -and $OlderThanMonths -eq 0 -and -not $
 . "$PSScriptRoot\Core\Archive\ArchivePlanner.ps1"
 . "$PSScriptRoot\Core\Archive\ArchiveTransaction.ps1"
 . "$PSScriptRoot\Core\Archive\AutoRecoveryPolicy.ps1"
+. "$PSScriptRoot\Core\Archive\ARCH2bSemanticWitness.ps1"
 . "$PSScriptRoot\Core\Archive\MailMover.ps1"
 . "$PSScriptRoot\Core\Archive\ArchiveVerifier.ps1"
 . "$PSScriptRoot\Core\Archive\ArchiveReport.ps1"
+if ($arch4Requested) { . "$PSScriptRoot\Core\Archive\ARCH4Batch.ps1" }
 
+. "$PSScriptRoot\Core\Worker\BoundedWorkerCanary265.ps1"
+# Guard BEFORE New-OPAComSession, transaction creation, MailMover or any PST changes.
+# FIX13b route remains unchanged when WorkerPilot is disabled.
+$pilotOptionsSpecified = ($PSBoundParameters.ContainsKey('WorkerPilotMaxOperations') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotTimeoutSeconds') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotKeepArtifacts') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotProbeSynthetic') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotRunId') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotSourcePst') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotConfirmSourceSizeDifference') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotExpectedSourceSizeBytes') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotReviewHistoricalFence') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotExpectedHistoricalJournalSha256') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotReviewPerItemFence') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotPrimaryPath') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotIndependentPath') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotReviewOutlookPerItem') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotCandidateFolderEntryId') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotCandidateEntryId') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotMaxFolderItems') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotReviewHistoryReplay') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotReviewFreshSynthetic') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotCandidateReviewId') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotExpectedCandidateInternetMessageId') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotExpectedCandidateSearchKeySha256') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotExpectedCandidateContentFingerprintSha256') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotUseTargetedMessageIdReadOnly') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotReviewFreshFixtureScope') -or
+    $PSBoundParameters.ContainsKey('WorkerPilotExpectedFreshTestId'))
+$pilotGate = Assert-OPA265WorkerPilotGate -Mode $Mode -PilotRequested ([bool]$WorkerPilot) -ExplicitConsent ([bool]$ConfirmDevWorkerPilot) -WhatIfEnabled ([bool]$WhatIf) -Limit $Limit -ProfileName $ProfileName -Transaction $Transaction -MaxOperations $WorkerPilotMaxOperations -TimeoutSeconds $WorkerPilotTimeoutSeconds -OtherPilotOptionsSpecified $pilotOptionsSpecified
+if ($WorkerPilot) {
+    . "$PSScriptRoot\Core\Worker\WorkerProtocol.ps1"
+    . "$PSScriptRoot\Core\Worker\WorkerHost.ps1"
+    . "$PSScriptRoot\Core\Worker\WorkerControl.ps1"
+    if ($WorkerPilotUseTargetedMessageIdReadOnly -and
+        -not ($WorkerPilotReviewOutlookPerItem -or $WorkerPilotReviewHistoryReplay -or $WorkerPilotReviewFreshSynthetic -or $WorkerPilotReviewFreshFixtureScope)) {
+        throw 'BW4e2 targeted MAPI read-only mode requires an explicit BW4c/BW4d/BW4e review route.'
+    }
+    if (-not ($WorkerPilotReviewOutlookPerItem -or $WorkerPilotReviewHistoryReplay -or $WorkerPilotReviewFreshSynthetic -or $WorkerPilotReviewFreshFixtureScope) -and (
+        $PSBoundParameters.ContainsKey('WorkerPilotCandidateFolderEntryId') -or
+        $PSBoundParameters.ContainsKey('WorkerPilotCandidateEntryId') -or
+        $PSBoundParameters.ContainsKey('WorkerPilotMaxFolderItems'))) {
+        throw 'BW4c candidate identity and scan options require explicit BW4c read-only mode.'
+    }
+    if (($WorkerPilotReviewOutlookPerItem -and $WorkerPilotReviewHistoryReplay) -or
+        ($WorkerPilotReviewFreshSynthetic -and
+        ($WorkerPilotReviewOutlookPerItem -or $WorkerPilotReviewHistoryReplay -or $WorkerPilotReviewFreshFixtureScope)) -or
+        ($WorkerPilotReviewFreshFixtureScope -and
+        ($WorkerPilotReviewOutlookPerItem -or $WorkerPilotReviewHistoryReplay))) {
+        throw 'BW4e, BW4d and BW4c pilot routes are mutually exclusive.'
+    }
+    if (-not ($WorkerPilotReviewFreshSynthetic -or $WorkerPilotReviewFreshFixtureScope) -and
+        ($PSBoundParameters.ContainsKey('WorkerPilotCandidateReviewId') -or
+        $PSBoundParameters.ContainsKey('WorkerPilotExpectedCandidateInternetMessageId') -or
+        $PSBoundParameters.ContainsKey('WorkerPilotExpectedCandidateSearchKeySha256') -or
+        $PSBoundParameters.ContainsKey('WorkerPilotExpectedCandidateContentFingerprintSha256'))) {
+        throw 'BW4e exact candidate pins are only accepted by its explicit read-only mode.'
+    }
+    if ($PSBoundParameters.ContainsKey('WorkerPilotExpectedFreshTestId') -and -not $WorkerPilotReviewFreshFixtureScope) {
+        throw 'BW4f expected test GUID requires its explicit read-only fixture review route.'
+    }
+    if ($WorkerPilotReviewFreshFixtureScope -and
+        (-not $WorkerPilotUseTargetedMessageIdReadOnly -or
+        [string]::IsNullOrWhiteSpace($WorkerPilotExpectedFreshTestId))) {
+        throw 'BW4f requires targeted MAPI read-only and an exact operator disposable test GUID.'
+    }
+    if (($WorkerPilotReviewOutlookPerItem -or $WorkerPilotReviewHistoryReplay -or $WorkerPilotReviewFreshSynthetic -or $WorkerPilotReviewFreshFixtureScope) -and
+        ($WorkerPilotReviewHistoricalFence -or $WorkerPilotReviewPerItemFence -or
+         $WorkerPilotProbeSynthetic -or $WorkerPilotConfirmSourceSizeDifference -or
+         $PSBoundParameters.ContainsKey('WorkerPilotExpectedSourceSizeBytes') -or
+         $PSBoundParameters.ContainsKey('WorkerPilotPrimaryPath') -or
+         $PSBoundParameters.ContainsKey('WorkerPilotIndependentPath'))) {
+        throw 'BW4c cannot combine legacy pilot routes, synthetic probe, size consent or user-supplied witnesses.'
+    }
+    if ($WorkerPilotReviewHistoricalFence -and $WorkerPilotReviewPerItemFence) {
+        throw 'BW4b conflicts with BW4a pilot review.'
+    }
+    if ($WorkerPilotReviewOutlookPerItem -or $WorkerPilotReviewHistoryReplay -or $WorkerPilotReviewFreshSynthetic -or $WorkerPilotReviewFreshFixtureScope) {
+        if ([string]::IsNullOrWhiteSpace($WorkerPilotRunId) -or
+            [string]::IsNullOrWhiteSpace($WorkerPilotSourcePst) -or
+            [string]::IsNullOrWhiteSpace($WorkerPilotExpectedHistoricalJournalSha256) -or
+            [string]::IsNullOrWhiteSpace($WorkerPilotCandidateFolderEntryId) -or
+            [string]::IsNullOrWhiteSpace($WorkerPilotCandidateEntryId) -or
+            [string]::IsNullOrWhiteSpace($ProfileName)) {
+            throw 'BW4c requires exact pinned historical evidence, Outlook profile, candidate folder and MailItem EntryID.'
+        }
+        if ($WorkerPilotReviewFreshSynthetic -or $WorkerPilotReviewFreshFixtureScope) {
+            if ([string]::IsNullOrWhiteSpace($WorkerPilotCandidateReviewId) -or
+                [string]::IsNullOrWhiteSpace($WorkerPilotExpectedCandidateInternetMessageId) -or
+                [string]::IsNullOrWhiteSpace($WorkerPilotExpectedCandidateSearchKeySha256) -or
+                [string]::IsNullOrWhiteSpace($WorkerPilotExpectedCandidateContentFingerprintSha256)) {
+                throw 'BW4e requires a new review GUID, exact InternetMessageId and both prior MAPI SHA256 pins.'
+            }
+            if ($WorkerPilotReviewFreshFixtureScope) {
+                $pilotResult=& "$PSScriptRoot\Core\Diagnostics\Test-OPA265BW4fFreshFixtureScopeReadOnly.ps1" -RunId $WorkerPilotRunId -SourcePst $WorkerPilotSourcePst -ExpectedJournalSha256 $WorkerPilotExpectedHistoricalJournalSha256 -Mode $Mode -Transaction $Transaction -FolderEntryId $WorkerPilotCandidateFolderEntryId -CandidateEntryId $WorkerPilotCandidateEntryId -ExpectedProfileName $ProfileName -MaxFolderItems $WorkerPilotMaxFolderItems -UseTargetedMessageIdReadOnly -CandidateReviewId $WorkerPilotCandidateReviewId -ExpectedInternetMessageId $WorkerPilotExpectedCandidateInternetMessageId -ExpectedSearchKeySha256 $WorkerPilotExpectedCandidateSearchKeySha256 -ExpectedContentFingerprintSha256 $WorkerPilotExpectedCandidateContentFingerprintSha256 -ExpectedTestId $WorkerPilotExpectedFreshTestId -Review -ConfirmExistingOutlookReadOnly
+            } else {
+                $pilotResult=& "$PSScriptRoot\Core\Diagnostics\Test-OPA265BW4eFreshSyntheticReadOnly.ps1" -RunId $WorkerPilotRunId -SourcePst $WorkerPilotSourcePst -ExpectedJournalSha256 $WorkerPilotExpectedHistoricalJournalSha256 -Mode $Mode -Transaction $Transaction -FolderEntryId $WorkerPilotCandidateFolderEntryId -CandidateEntryId $WorkerPilotCandidateEntryId -ExpectedProfileName $ProfileName -MaxFolderItems $WorkerPilotMaxFolderItems -UseTargetedMessageIdReadOnly:$WorkerPilotUseTargetedMessageIdReadOnly -CandidateReviewId $WorkerPilotCandidateReviewId -ExpectedInternetMessageId $WorkerPilotExpectedCandidateInternetMessageId -ExpectedSearchKeySha256 $WorkerPilotExpectedCandidateSearchKeySha256 -ExpectedContentFingerprintSha256 $WorkerPilotExpectedCandidateContentFingerprintSha256 -Review -ConfirmExistingOutlookReadOnly
+            }
+        } elseif ($WorkerPilotReviewHistoryReplay) {
+            $pilotResult=& "$PSScriptRoot\Core\Diagnostics\Test-OPA265BW4dHistoryReplayReadOnly.ps1" -RunId $WorkerPilotRunId -SourcePst $WorkerPilotSourcePst -ExpectedJournalSha256 $WorkerPilotExpectedHistoricalJournalSha256 -Mode $Mode -Transaction $Transaction -FolderEntryId $WorkerPilotCandidateFolderEntryId -CandidateEntryId $WorkerPilotCandidateEntryId -ExpectedProfileName $ProfileName -MaxFolderItems $WorkerPilotMaxFolderItems -UseTargetedMessageIdReadOnly:$WorkerPilotUseTargetedMessageIdReadOnly -Review -ConfirmExistingOutlookReadOnly
+        } else {
+            $pilotResult=& "$PSScriptRoot\Core\Diagnostics\Test-OPA265BW4cOutlookPerItemReadOnly.ps1" -RunId $WorkerPilotRunId -SourcePst $WorkerPilotSourcePst -ExpectedJournalSha256 $WorkerPilotExpectedHistoricalJournalSha256 -Mode $Mode -Transaction $Transaction -FolderEntryId $WorkerPilotCandidateFolderEntryId -CandidateEntryId $WorkerPilotCandidateEntryId -ExpectedProfileName $ProfileName -MaxFolderItems $WorkerPilotMaxFolderItems -UseTargetedMessageIdReadOnly:$WorkerPilotUseTargetedMessageIdReadOnly -Review -ConfirmExistingOutlookReadOnly
+        }
+    } elseif ($WorkerPilotReviewPerItemFence) {
+        if ($WorkerPilotProbeSynthetic -or $WorkerPilotConfirmSourceSizeDifference -or
+            $PSBoundParameters.ContainsKey('WorkerPilotExpectedSourceSizeBytes') -or
+            [string]::IsNullOrWhiteSpace($WorkerPilotRunId) -or
+            [string]::IsNullOrWhiteSpace($WorkerPilotSourcePst) -or
+            [string]::IsNullOrWhiteSpace($WorkerPilotExpectedHistoricalJournalSha256) -or
+            [string]::IsNullOrWhiteSpace($WorkerPilotPrimaryPath) -or
+            [string]::IsNullOrWhiteSpace($WorkerPilotIndependentPath)) {
+            throw 'BW4b requires pinned history and two local read-only witnesses.'
+        }
+        $pilotResult=& "$PSScriptRoot\Core\Diagnostics\Test-OPA265BW4bPerItemFencingReadOnly.ps1" -RunId $WorkerPilotRunId -SourcePst $WorkerPilotSourcePst -ExpectedJournalSha256 $WorkerPilotExpectedHistoricalJournalSha256 -Mode $Mode -Transaction $Transaction -PrimaryPath $WorkerPilotPrimaryPath -IndependentPath $WorkerPilotIndependentPath -Review
+    } elseif ($WorkerPilotReviewHistoricalFence) {
+        if ($PSBoundParameters.ContainsKey('WorkerPilotPrimaryPath') -or
+            $PSBoundParameters.ContainsKey('WorkerPilotIndependentPath') -or
+            $WorkerPilotConfirmSourceSizeDifference -or
+            $PSBoundParameters.ContainsKey('WorkerPilotExpectedSourceSizeBytes') -or
+            [string]::IsNullOrWhiteSpace($WorkerPilotRunId) -or
+            [string]::IsNullOrWhiteSpace($WorkerPilotSourcePst) -or
+            [string]::IsNullOrWhiteSpace($WorkerPilotExpectedHistoricalJournalSha256)) {
+            throw 'BW4a requires exact historic RunId/PST/SHA256 and disallows synthetic probe or size consent.'
+        }
+        # Delegate to a self-contained read-only BW4a entrypoint; this
+        # production CLI must NOT import legacy BW3 audit or writer modules.
+        $pilotResult=& "$PSScriptRoot\Core\Diagnostics\Test-OPA265BW4aHistoricalIntentIsolationReadOnly.ps1" -RunId $WorkerPilotRunId -SourcePst $WorkerPilotSourcePst -ExpectedJournalSha256 $WorkerPilotExpectedHistoricalJournalSha256 -Mode $Mode -Transaction $Transaction -Review
+    } elseif ($WorkerPilotProbeSynthetic) {
+        if ($PSBoundParameters.ContainsKey('WorkerPilotPrimaryPath') -or
+            $PSBoundParameters.ContainsKey('WorkerPilotIndependentPath') -or
+            $PSBoundParameters.ContainsKey('WorkerPilotExpectedHistoricalJournalSha256')) { throw 'BW4b witnesses are not allowed in BW2 probe.' }
+        if ([string]::IsNullOrWhiteSpace($WorkerPilotRunId) -or
+            [string]::IsNullOrWhiteSpace($WorkerPilotSourcePst)) {
+            throw 'BW2 requires exact -WorkerPilotRunId and -WorkerPilotSourcePst with -WorkerPilotProbeSynthetic.'
+        }
+        . "$PSScriptRoot\Core\Worker\Live3SyntheticScope.ps1"
+        . "$PSScriptRoot\Core\Worker\Live5Reconciliation.ps1"
+        . "$PSScriptRoot\Core\Worker\Live6JournalResolution.ps1"
+        . "$PSScriptRoot\Core\Archive\OperationJournal.ps1"
+        . "$PSScriptRoot\Core\Worker\SyntheticReadOnlyProbe265BW2.ps1"
+        . "$PSScriptRoot\Core\Worker\BoundedWorkerProbe265BW2.ps1"
+        if ([bool]$WorkerPilotConfirmSourceSizeDifference -ne
+            $PSBoundParameters.ContainsKey('WorkerPilotExpectedSourceSizeBytes')) {
+            throw 'BW2c: source size consent requires BOTH confirm and explicit observed bytes.'
+        }
+        if ($WorkerPilotConfirmSourceSizeDifference -and $WorkerPilotExpectedSourceSizeBytes -le 0) {
+            throw 'BW2c: expected observed source bytes must be positive.'
+        }
+        $pilotResult = Invoke-OPA265BW2BoundedReadOnlyCanary -Gate $pilotGate -RunId $WorkerPilotRunId -SourcePst $WorkerPilotSourcePst -KeepArtifacts:$WorkerPilotKeepArtifacts -ConfirmSourceSizeDifference:$WorkerPilotConfirmSourceSizeDifference -ExpectedSourceSizeBytes $WorkerPilotExpectedSourceSizeBytes
+    } else {
+        if ($PSBoundParameters.ContainsKey('WorkerPilotExpectedHistoricalJournalSha256') -or
+            $PSBoundParameters.ContainsKey('WorkerPilotPrimaryPath') -or
+            $PSBoundParameters.ContainsKey('WorkerPilotIndependentPath') -or
+            -not [string]::IsNullOrWhiteSpace($WorkerPilotRunId) -or
+            -not [string]::IsNullOrWhiteSpace($WorkerPilotSourcePst) -or
+            [bool]$WorkerPilotConfirmSourceSizeDifference -or
+            $PSBoundParameters.ContainsKey('WorkerPilotExpectedSourceSizeBytes')) {
+            throw 'BW2 fixture options require explicit -WorkerPilotProbeSynthetic.'
+        }
+        # BW1 backwards-compatible Ping-only path, still before any COM.
+        $pilotResult = Invoke-OPA265BoundedWorkerCanary -Gate $pilotGate -KeepArtifacts:$WorkerPilotKeepArtifacts
+    }
+    Write-Output $pilotResult
+    exit 0
+}
+
+
+
+if($arch4Requested){
+    $build='2.6.5-ARCH8b1 DEV'
+    $buildPath=Join-Path $PSScriptRoot 'BUILD-INFO.json'
+    if(Test-Path -LiteralPath $buildPath -PathType Leaf){
+        try{
+            $info=ConvertFrom-Json -InputObject (Get-Content -LiteralPath $buildPath -Raw -Encoding UTF8)
+            if([string]$info.SourceCommit -match '^[a-fA-F0-9]{40}$'){$build+=' g'+$info.SourceCommit.Substring(0,8)}
+        }catch{}
+    }
+    Write-Host ('OutlookPOP3Archive '+$build)
+    Write-Host ('Компьютер: '+$env:COMPUTERNAME+'; пользователь: '+$env:USERNAME)
+    Write-Host ('Режим: '+$Mode+'; профиль: '+$ProfileName)
+    Write-Host ('Источник: '+$SourcePst)
+    Write-Host 'Запись журнала: Safe; Outbox, удалённые, черновики и спам исключены.'
+    if($Mode -eq 'Archive'){
+        Write-Host ('Размер партии: '+$Limit+'; группировка: '+$ArchiveGrouping+'; возраст: '+$OlderThanMonths+' мес.')
+        if($DisableArchivePstSizeLimit){Write-Host 'Лимит PST утилиты: отключен; ограничения Outlook/файловой системы сохраняются.'}
+        else{Write-Host ('Макс. архивный PST: '+$MaxArchivePstSizeGB+' ГБ; резерв: '+$SafetyMarginGB+' ГБ')}
+        Write-Host ('Экспериментальные MSG/OLE: '+[bool]$ConfirmComplexAttachments)
+    }else{
+        Write-Host 'Параметры будут загружены из сохранённой транзакции; новые письма не переносятся.'
+    }
+}else{
 Write-Host "OutlookPOP3Archive $($script:OPAApplicationVersion)"
 Write-Host ("Computer : {0}" -f $env:COMPUTERNAME)
 Write-Host ("User     : {0}" -f $env:USERNAME)
@@ -132,6 +486,8 @@ if ($archiveSafeLimitGB -le 0) {
 Write-Host ("Archive  : Max={0} GB / Safety={1} GB / Safe={2} GB" -f $MaxArchivePstSizeGB,$SafetyMarginGB,[math]::Round($archiveSafeLimitGB,4))
 Write-Host ("Folders  : DeletedItems={0} / Drafts={1} / Junk={2} / Outbox=Never" -f [bool]$ArchiveDeletedItems,[bool]$ArchiveDrafts,[bool]$ArchiveJunk)
 Write-Host ("Durability: {0}" -f $global:OPADurabilityMode)
+}
+
 
 function Get-OPAAutoTransactionCandidates {
     [CmdletBinding()]
@@ -272,7 +628,10 @@ function Get-OPAPop3SourceFolders {
         [Parameter(Mandatory=$true)][object]$StoreHandle,
         [switch]$ArchiveDeletedItems,
         [switch]$ArchiveDrafts,
-        [switch]$ArchiveJunk
+        [switch]$ArchiveJunk,
+        [switch]$IncludeEmptyFolders,
+        [switch]$IncludeRootForVerification,
+        [switch]$IncludeRootMail
     )
     $root = $null
     try { $root = $StoreHandle.GetRootFolder() }
@@ -289,7 +648,8 @@ function Get-OPAPop3SourceFolders {
     @(Get-OPAEligiblePop3MailFolders -RootFolder $root `
         -WellKnownEntryIdMap $wellKnownMap `
         -ArchiveDeletedItems:$ArchiveDeletedItems `
-        -ArchiveDrafts:$ArchiveDrafts -ArchiveJunk:$ArchiveJunk)
+        -ArchiveDrafts:$ArchiveDrafts -ArchiveJunk:$ArchiveJunk `
+        -IncludeEmptyFolders:$IncludeEmptyFolders -IncludeRootForVerification:$IncludeRootForVerification -IncludeRootMail:$IncludeRootMail)
 }
 
 function Get-OPASourceByPst {
@@ -464,11 +824,17 @@ try {
         }
     }
 
-    $session = New-OPAComSession -ProfileName $ProfileName
+    if($ConfirmLiveOutlookVerification){$session=New-OPAComSession -ProfileName $ProfileName -AttachOnly}
+    else{$session = New-OPAComSession -ProfileName $ProfileName}
 
     $discovery = Get-OutlookDiscovery -ComSession $session -ProfileName $ProfileName
 
     Write-OPADiscoverySummary -Discovery $discovery
+
+    if ($arch4Requested) {
+        Invoke-OPAARCH4Batch -Mode $Mode -Session $session -Discovery $discovery -SourcePst $SourcePst -TransactionId $Transaction -Limit $Limit -OlderThanMonths $OlderThanMonths -ArchiveGrouping $ArchiveGrouping -MaxArchivePstSizeGB $effectiveArchivePstSizeGB -SafetyMarginGB $SafetyMarginGB -ARCH5Batch -ConfirmComplexAttachments:$ConfirmComplexAttachments -IncludeFolderPath $IncludeFolderPath -IncludeRootMail:$IncludeRootMail -ARCH6DeferredPolicy -ImportDeferredTransaction $ImportDeferredTransaction -RecoverInterrupted:$RecoverInterrupted -ExpectedInterruptedPlanned $ExpectedInterruptedPlanned -ExpectedInterruptedReturned $ExpectedInterruptedReturned -HistoricalThreatEntryId $HistoricalThreatEntryId -HistoricalDetectionId $HistoricalDetectionId -HistoricalAttachmentName $HistoricalAttachmentName -ConfirmLiveOutlookVerification:$ConfirmLiveOutlookVerification -RecoverLiveInterrupted:$RecoverLiveInterrupted -ARCH7dInterruptAfterReturned $ARCH7dInterruptAfterReturned -ConfirmDevLongArchive:$ConfirmDevLongArchive
+        return
+    }
 
     # Auto mode prunes stale transaction files before selection.
     # Active statuses (Running/Planned/Created/Recovered) are kept;
@@ -744,7 +1110,7 @@ try {
                 -SourceFolder $sourceFolders `
                 -ArchiveStores $archiveStores `
                 -ExpectedMoved ([int]$tx.State.Executed) `
-                -ExpectedMoves $expectedMoves
+                -ExpectedMoves $expectedMoves -RequireSemanticWitness
 
             # Reconstruct physical message bytes from unique completed
             # planned items instead of trusting potentially stale checkpoint
@@ -1102,6 +1468,37 @@ try {
             throw "Transaction '$($tx.TransactionId)' contains no PlannedItems. Nothing can be resumed safely."
         }
 
+        # ARCH2a second line of defense: the original Resume entrypoint
+        # must reject ambiguous claims even when the completed/index tally
+        # falsely reports ZERO remaining items (and never invokes MailMover).
+        # No reconciliation by index or source-presence is retry authority.
+        $arch2aOriginalJournal = Get-OPAStepJournalPath -Transaction $tx
+        if (-not (Test-Path -LiteralPath $arch2aOriginalJournal -PathType Leaf)) {
+            throw 'ARCH2a Resume STOP: original step journal missing; do not retry any Move.'
+        }
+        $arch2aFs = $null
+        try {
+            $arch2aFs = [IO.File]::Open($arch2aOriginalJournal,
+                [IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+            if ($arch2aFs.Length -lt 2) { throw 'ARCH2a Resume STOP: original step journal empty.' }
+            $arch2aFs.Position = $arch2aFs.Length - 1
+            if ($arch2aFs.ReadByte() -ne 10) {
+                throw 'ARCH2a Resume STOP: original step journal is unterminated.'
+            }
+        }
+        finally { if ($null -ne $arch2aFs) { $arch2aFs.Dispose() } }
+        $lastOriginalLine = [string](Get-Content -LiteralPath $arch2aOriginalJournal -Encoding UTF8 -Tail 1)
+        try {
+            $lastOriginalRecord = ConvertFrom-Json -InputObject $lastOriginalLine -ErrorAction Stop
+            if ($null -eq $lastOriginalRecord -or
+                $lastOriginalRecord.PSObject.Properties.Name -notcontains 'Step') {
+                throw 'Last record is not a step entry.'
+            }
+        }
+        catch { throw 'ARCH2a Resume STOP: malformed last journal record; manual reconciliation required.' }
+        $arch2aFullOriginalSteps = @(Read-OPAStepJournal -Transaction $tx)
+        [void](Assert-OPA265ARCH2aNoUnresolvedMove -Transaction $tx -JournalSteps $arch2aFullOriginalSteps)
+
         $index = Get-OPACombinedDuplicateIndexForTransaction -Transaction $tx
         $repairedSteps = Repair-OPAArchiveTransactionStepsFromDuplicateIndex `
             -Transaction $tx `
@@ -1251,7 +1648,7 @@ try {
             -SourceFolder $sourceFolders `
             -ArchiveStores $archiveStores `
             -ExpectedMoved ([int]$completion.CompletedCount) `
-            -ExpectedMoves $expectedMoves
+            -ExpectedMoves $expectedMoves -RequireSemanticWitness
 
         if ($completion.CompletedCount -ne $expectedMoves.Count) {
             throw "Resume completion journal is inconsistent: completed=$($completion.CompletedCount); destination pairs=$($expectedMoves.Count)."
@@ -1314,6 +1711,24 @@ catch {
     if ($_.Exception.InnerException) {
         Write-Host $_.Exception.InnerException.Message
         Write-Host $_.Exception.InnerException.StackTrace
+    }
+    # Only these explicit read/connect errors are safe to classify as transient.
+    # The controller still recovers any existing pending transaction first.
+    if($ConfirmDevLongArchive -and $ConfirmLiveOutlookVerification -and $Mode -cin @('Archive','Resume')){
+        $failure=[string]$_.Exception.Message
+        $transientStatus=if($failure -cin @('ARCH8c8 selection incomplete; fresh selection required.','ARCH8c8 selection collection unavailable.','ARCH6 candidate selection incomplete; no automatic exhaustion or new Move.')){'SelectionIncomplete'}
+            elseif($failure -cin @('ARCH7b running Outlook is not registered in ROT; no activation attempted.','ARCH7b existing Outlook profile unavailable; no Logon attempted.','ARCH7b Outlook process identity changed; preserve pending, never restart Outlook.','Outlook MAPI namespace is unavailable.')){'OutlookUnavailable'}
+        if($transientStatus){
+            if($transientStatus -ceq 'OutlookUnavailable'){
+                # Best effort, no second COM attach and no changes to recovery classification.
+                try{
+                    $context=& (Join-Path $PSScriptRoot 'Core/Diagnostics/Test-OPAOutlookContext.ps1') -SkipRotProbe
+                    Write-Host ('OPA COM context: '+(ConvertTo-Json -InputObject $context -Compress))
+                }catch{}
+            }
+            [pscustomobject]@{Schema='2.6.5-ARCH8c8.Transient.1';Status=$transientStatus;ProductionReady=$false}
+            return
+        }
     }
     exit 1
 }
