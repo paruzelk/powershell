@@ -11,7 +11,9 @@
     "ResumeWorkerEnabled": false,
     "AutoWorkerEnabled": false
   },
+  "SafeRelease": {"Name":"2.6.5-SAFE-STABLE","Scope":"ControlledPop3","RuntimeBaselineCommit":"734c8b8e686bb6590f84c01bf3178b5e78a8a0a1","ProductionReady":false,"ExplicitConsentRetained":true,"PendingUpgradeCertified":false,"PeriodicRdsRegistrationCertified":false},
   "Highlights": [
+    "SAFE-STABLE: controlled POP3 release of unchanged RC2 runtime; live server smoke accepted, 5121 expected tests, explicit consent and legacy integration closure retained.",
     "SAFE-STABLE-RC2 DEV: bounded final recursive witness workspace disposal; retain unknown private residue, preserve actual capture errors and all Move gates; 5121 expected tests.",
     "SAFE-STABLE-RC1 DEV: context-only COM diagnostics, Russian operational guides, separate release job; 5113 expected tests; production closed.",
     "ARCH8e8-Final DEV: read-only original Items/GetTable parity and recovery trace diagnostics; targeted acceptance runbook; 5109 expected tests.",

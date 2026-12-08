@@ -1,4 +1,6 @@
-# Справочник CLI — Safe RC2 (DEV)
+# Справочник CLI — SAFE-STABLE
+
+SAFE-STABLE — зафиксированная версия Safe для согласованных локальных и RDS POP3-развёртываний. Сохраняются явные ConfirmDev/ConfirmTest параметры, legacy guard и ProductionReady=False. Это не универсальный production permit и не утверждение о проверке всех возможных сред. См. [область приёмки](SAFE-STABLE.md).
 
 Windows PowerShell 5.1 STA. Ниже точные объявления параметров из исходника: ValidateRange/ValidateSet задают границы, Mandatory — обязательность, = значение по умолчанию; switch по умолчанию False. Объявленный параметр не означает допустимость в любом режиме. Используйте [USER-GUIDE](USER-GUIDE.md) и [ADMIN-GUIDE](ADMIN-GUIDE.md). Остальные исторические Invoke-ARCH*, WorkerPilot и экспериментальные диагностики — разработческие, не штатные операции. Для полного машинного синтаксиса конкретного файла: `Get-Command .\OutlookPOP3Archive.ps1 -Syntax` или `Get-Help .\OutlookPOP3Archive.ps1 -Full`. Help legacy может быть неполным; ограничения кода приоритетны.
 

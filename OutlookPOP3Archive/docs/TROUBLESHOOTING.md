@@ -1,4 +1,6 @@
-# Диагностика и восстановление — Safe RC2
+# Диагностика и восстановление — SAFE-STABLE
+
+SAFE-STABLE — зафиксированная версия Safe для согласованных локальных и RDS POP3-развёртываний. Сохраняются явные ConfirmDev/ConfirmTest параметры, legacy guard и ProductionReady=False. Это не универсальный production permit и не утверждение о проверке всех возможных сред. См. [область приёмки](SAFE-STABLE.md).
 
 ## COM / MK_E_UNAVAILABLE (0x800401E3)
 

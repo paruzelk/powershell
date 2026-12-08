@@ -1,4 +1,6 @@
-# Руководство администратора — Safe RC2 (DEV)
+# Руководство администратора — SAFE-STABLE
+
+SAFE-STABLE — зафиксированная версия Safe для согласованных локальных и RDS POP3-развёртываний. Сохраняются явные ConfirmDev/ConfirmTest параметры, legacy guard и ProductionReady=False. Это не универсальный production permit и не утверждение о проверке всех возможных сред. См. [область приёмки](SAFE-STABLE.md).
 
 Административное развёртывание отдельно от пользовательского запуска. Архиватор не от SYSTEM и не elevated; Outlook и архиватор в одном интерактивном пользовательском сеансе. Для автономного сервера/ПК используйте Auto из USER-GUIDE.md; планировщик — InteractiveToken, LeastPrivilege, IgnoreNew, без пароля и принудительного завершения. Не совмещайте независимые автозапуски.
 
@@ -45,7 +47,7 @@ Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
     Select-Object ProcessId,SessionId,CommandLine
 ~~~
 
-Дождитесь завершения всех процессов, не убивайте Move worker. Сохраните резервную копию PST/истории. Сохраните идентичность области (домен, OU, набор хостов, группа/GPO) и параметры возраста/партии/лимита.
+Дождитесь завершения всех процессов, не убивайте Move worker. При наличии ARCH4.pending сначала восстановите транзакцию установленной версией; обновление при Pending не принято. Сохраните резервную копию PST/истории. Сохраните идентичность области (домен, OU, набор хостов, группа/GPO) и параметры возраста/партии/лимита.
 ~~~powershell
 .\Install-OPADomain.ps1 @deploy -Mode Update -WhatIf
 $d = .\Install-OPADomain.ps1 @deploy -Mode Update -Confirm:$false

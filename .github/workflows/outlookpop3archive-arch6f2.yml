@@ -1035,14 +1035,56 @@ jobs:
             throw 'ARCH3x2c immutable ARCH3v/w1 ten full semantic preflight route mapping gate failed.'
           }
           Write-Host 'PASS ARCH3x2c immutable TargetFolderPath from original Intent vs Seal in ten live rows, with no Move or binary PST size pin.'
+      - name: SAFE-STABLE documented CLI and no-write WhatIf checks
+        run: |
+          $ErrorActionPreference='Stop'
+          $project=(Get-Location).Path
+          $paths=@('OutlookPOP3Archive.ps1','Invoke-OPALiveArchiveBatches.ps1','Invoke-OPAAutoDev.ps1','Invoke-OPARdsAutoDev.ps1','Install-OPADomain.ps1','New-OPARdsTaskPlan.ps1','Core/Diagnostics/Test-OPAOutlookContext.ps1','Core/Diagnostics/Test-OPAHeldArchive.ps1','Core/Diagnostics/Test-OPAARCH8e8SourceParity.ps1','Core/Diagnostics/Test-OPAARCH8e8RecoveryEvidence.ps1')
+          foreach($p in $paths){
+            $path=Join-Path $project $p
+            $command=Get-Command -Name $path -ErrorAction Stop
+            if($command.CommandType -ne 'ExternalScript'){throw ('Unexpected command type: '+$p)}
+            $help=Get-Help $path -Full
+            if($null -eq $help){throw ('Missing generated help: '+$p)}
+          }
+          $installer=(Get-Command -Name (Join-Path $project 'Install-OPADomain.ps1')).Parameters
+          foreach($key in @('Mode','Domain','TargetOU','ComputerName','GroupName','GpoName','OlderThanMonths','ArchiveGrouping','BatchSize','AutoDevMaxBatches','OutlookWaitMinutes','PeriodicMinutes','ConfirmDomainDeployment','WhatIf','Confirm')){
+            if(-not $installer.ContainsKey($key)){throw ('Documented domain key absent: '+$key)}
+          }
+          # Dummy path must not exist; the WhatIf checks never open Outlook, AD or PST.
+          $dummyRoot=Join-Path $env:RUNNER_TEMP ('OPA-SAFE-STABLE-WhatIf-'+[guid]::NewGuid().ToString('N'))
+          $pst=Join-Path $dummyRoot 'test.pst'
+          $manual=@{SourcePst=$pst;ProfileName='Outlook';ConfirmTestArchive=$true;ConfirmLiveOutlookVerification=$true;ConfirmDevLongArchive=$true;IncludeRootMail=$true;OlderThanMonths=12;ArchiveGrouping='YearQuarter';BatchSize=500;MaxBatches=1;WhatIf=$true}
+          foreach($months in @(12,6,3)){
+            $manual.OlderThanMonths=$months
+            $result=@(& '.\Invoke-OPALiveArchiveBatches.ps1' @manual)
+            if($result.Count -ne 1 -or $result[0].Status -cne 'NoOutlookOrPersistentWrites' -or $result[0].ProductionReady -ne $false -or $result[0].BatchSize -ne 500){throw 'Documented manual WhatIf failed'}
+          }
+          $recovery=& '.\Invoke-OPALiveArchiveBatches.ps1' -SourcePst $pst -ProfileName Outlook -ConfirmTestArchive -ConfirmLiveOutlookVerification -ConfirmDevLongArchive -RecoverOnly -WhatIf
+          if($recovery.Status -cne 'NoOutlookOrPersistentWrites' -or $recovery.RecoverOnly -ne $true -or $recovery.ProductionReady -ne $false){throw 'Documented recovery WhatIf failed'}
+          $auto=& '.\OutlookPOP3Archive.ps1' -Mode Auto -ConfirmDevAutoArchive -ConfirmDevLongArchive -LongArchiveSourcePst $pst -ProfileName Outlook -OlderThanMonths 12 -ArchiveGrouping YearQuarter -Limit 500 -AutoDevMaxBatches 0 -WhatIf
+          if($auto.Status -cne 'NoOutlookOrPersistentWrites' -or $auto.BatchSize -ne 500 -or $auto.MaxBatchesPerSource -ne 0 -or $auto.DurabilityMode -cne 'Safe' -or $auto.ProductionReady -ne $false){throw 'Documented Auto WhatIf failed'}
+          if(Test-Path -LiteralPath $dummyRoot){throw 'WhatIf wrote a persistent directory'}
+          $guides=@('README.md','docs/USER-GUIDE.md','docs/ADMIN-GUIDE.md','docs/TROUBLESHOOTING.md','docs/CLI-REFERENCE.md','docs/SAFE-STABLE.md','docs/FAST-ROADMAP.md')
+          foreach($file in $guides){
+            $full=Join-Path $project $file
+            $content=[IO.File]::ReadAllText($full,[Text.Encoding]::UTF8)
+            if($file -eq 'README.md'){$content=($content -split '(?m)^## Historical development /',2)[0]}
+            foreach($match in [regex]::Matches($content,'\]\(([^)\s]+\.md)(?:#[^)]*)?\)')){
+              $target=$match.Groups[1].Value
+              if($target -match '^[a-zA-Z]+:'){continue}
+              if(-not [IO.File]::Exists((Join-Path ([IO.Path]::GetDirectoryName($full)) $target))){throw ('Broken current guide link: '+$file+' -> '+$target)}
+            }
+          }
+          Write-Host 'PASS SAFE-STABLE documented CLI, manual/Auto/recovery WhatIf and current guide links. No Outlook or domain operations.'
       - name: Package only OutlookPOP3Archive from tested commit and calculate SHA-256
         run: |
           $ErrorActionPreference='Stop'
           $project=(Get-Location).Path
           $short=$env:GITHUB_SHA.Substring(0,8).ToLowerInvariant()
-          $base='OutlookPOP3Archive-2.6.5-SAFE-STABLE-RC2-dev-g'+$short
-          $out=Join-Path $env:RUNNER_TEMP 'OPA-SAFE-STABLE-RC2-Package'
-          $stageParent=Join-Path $env:RUNNER_TEMP 'OPA-SAFE-STABLE-RC2-Stage'
+          $base='OutlookPOP3Archive-2.6.5-SAFE-STABLE-g'+$short
+          $out=Join-Path $env:RUNNER_TEMP 'OPA-SAFE-STABLE-Package'
+          $stageParent=Join-Path $env:RUNNER_TEMP 'OPA-SAFE-STABLE-Stage'
           $staged=Join-Path $stageParent $base
           [void][IO.Directory]::CreateDirectory($out)
           [void][IO.Directory]::CreateDirectory($staged)
@@ -1073,7 +1115,7 @@ jobs:
               Copy-Item -LiteralPath $f.FullName -Destination $dst
             }
           }
-          $info=[ordered]@{Schema='OPA265.SAFE-STABLE-RC2.BuildInfo.1';DevelopmentGate='2.6.5-SAFE-STABLE-RC2';SourceCommit=$env:GITHUB_SHA;WindowsPowerShell51CiPassed=$true;PesterAndPSScriptAnalyzerRequired=$true;LiveOutlookTestInCi=$false;ProductionArchiveResumeAutoClosed=$true;ExplicitTestArchiveResumeEnabled=$true;ProductionReady=$false}
+          $info=[ordered]@{Schema='OPA265.SAFE-STABLE.BuildInfo.1';DevelopmentGate='2.6.5-SAFE-STABLE';SourceCommit=$env:GITHUB_SHA;WindowsPowerShell51CiPassed=$true;PesterAndPSScriptAnalyzerRequired=$true;LiveOutlookTestInCi=$false;ProductionArchiveResumeAutoClosed=$true;ExplicitTestArchiveResumeEnabled=$true;ProductionReady=$false;SafeReleaseScope='ControlledPop3';RuntimeBaselineCommit='734c8b8e686bb6590f84c01bf3178b5e78a8a0a1'}
           [IO.File]::WriteAllText((Join-Path $staged 'BUILD-INFO.json'),(ConvertTo-Json -InputObject $info -Depth 4),(New-Object Text.UTF8Encoding($false)))
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $zip=Join-Path $out ($base+'.zip')
@@ -1081,7 +1123,7 @@ jobs:
           # Validate the actual ZIP, not just the source/staging tree.
           $archive=[IO.Compression.ZipFile]::OpenRead($zip)
           try {
-            $critical=@('OutlookPOP3Archive.ps1','Get-OPAArchiveRootInventory.ps1','Get-OPAArchiveMessageInventory.ps1','Export-OPADeferredReport.ps1','Invoke-OPAArchiveBatches.ps1','Invoke-OPALiveArchiveBatches.ps1','Invoke-OPAAutoDev.ps1','Invoke-OPARdsAutoDev.ps1','New-OPARdsTaskPlan.ps1','Install-OPADomain.ps1','Core/Runtime/ARCH7gRds.ps1','Core/Runtime/ARCH8b1Domain.ps1','Core/Runtime/Invoke-OPAARCH8b1Host.ps1','Core/Runtime/Start-OPAArchiveAtLogon.ps1','docs/ARCH8b1-DOMAIN-INSTALL.md','docs/ARCH8c1-SERVER-RECOVERY.md','docs/ARCH8c2-EXISTING-ARCHIVES.md','docs/ARCH8c3-CONTINUOUS-ARCHIVE.md','docs/ARCH8c4-EMPTY-RECOVERY.md','docs/ARCH8c5-OUTLOOK-RECONNECT.md','docs/ARCH8c6-FOLDER-HELD.md','docs/ARCH8c7-TEMPORARY-DEFERRED.md','docs/ARCH8c8-CONTINUOUS-DECISION.md','docs/ARCH8e-ROADMAP.md','docs/ARCH8e2-SOURCE-SCAN.md','docs/ARCH8e3-HISTORY.md','docs/ARCH8e4-CHECKPOINT.md','docs/ARCH8e4b-INDEX.md','docs/ARCH8e5-ROUTES.md','docs/ARCH8e6a-RETRY.md','docs/ARCH8e5ab-SELECTION-WITNESS.md','docs/ARCH8e5abcd-EMBEDDED-RECOVERY.md','docs/ARCH8e6-FINAL.md','docs/ARCH8e7-MAINTENANCE.md','docs/ARCH8e8-FINAL.md','docs/USER-GUIDE.md','docs/ADMIN-GUIDE.md','docs/TROUBLESHOOTING.md','docs/CLI-REFERENCE.md','docs/SAFE-STABLE-RC1-AUDIT.md','docs/SAFE-STABLE-RC2.md','Core/Diagnostics/OPAOutlookContext.ps1','Core/Diagnostics/Test-OPAOutlookContext.ps1','Core/Diagnostics/ARCH8e8Acceptance.ps1','Core/Diagnostics/Test-OPAARCH8e8RecoveryEvidence.ps1','Core/Diagnostics/Test-OPAARCH8e8SourceParity.ps1','Core/Runtime/ARCH8e7Maintenance.ps1','docs/PROJECT-CONTEXT.md','AGENTS.md','Core/Diagnostics/Test-OPAHeldArchive.ps1','Core/Archive/ARCH8c6HeldReview.ps1','Core/Runtime/ARCH8b1Domain.ps1','Core/Runtime/Invoke-OPAARCH8b1Host.ps1','Core/Runtime/Start-OPAArchiveAtLogon.ps1','docs/ARCH8b1-DOMAIN-INSTALL.md','Tests/Runtime/ARCH7gRds.Tests.ps1','Tests/Archive/ARCH7fQuietAuto.Tests.ps1','Tests/Archive/ARCH8aLongAuto.Tests.ps1','Core/Archive/ARCH7cRecovery.ps1','Core/Archive/ARCH7eAuto.ps1','Core/Archive/ARCH7dSupervisor.ps1','Core/Archive/ARCH6Orchestration.ps1','Core/Archive/ARCH6Deferred.ps1','Tests/Archive/ARCH6SequenceAndSafety.Tests.ps1','BUILD-INFO.json')
+            $critical=@('OutlookPOP3Archive.ps1','Get-OPAArchiveRootInventory.ps1','Get-OPAArchiveMessageInventory.ps1','Export-OPADeferredReport.ps1','Invoke-OPAArchiveBatches.ps1','Invoke-OPALiveArchiveBatches.ps1','Invoke-OPAAutoDev.ps1','Invoke-OPARdsAutoDev.ps1','New-OPARdsTaskPlan.ps1','Install-OPADomain.ps1','Core/Runtime/ARCH7gRds.ps1','Core/Runtime/ARCH8b1Domain.ps1','Core/Runtime/Invoke-OPAARCH8b1Host.ps1','Core/Runtime/Start-OPAArchiveAtLogon.ps1','docs/ARCH8b1-DOMAIN-INSTALL.md','docs/ARCH8c1-SERVER-RECOVERY.md','docs/ARCH8c2-EXISTING-ARCHIVES.md','docs/ARCH8c3-CONTINUOUS-ARCHIVE.md','docs/ARCH8c4-EMPTY-RECOVERY.md','docs/ARCH8c5-OUTLOOK-RECONNECT.md','docs/ARCH8c6-FOLDER-HELD.md','docs/ARCH8c7-TEMPORARY-DEFERRED.md','docs/ARCH8c8-CONTINUOUS-DECISION.md','docs/ARCH8e-ROADMAP.md','docs/ARCH8e2-SOURCE-SCAN.md','docs/ARCH8e3-HISTORY.md','docs/ARCH8e4-CHECKPOINT.md','docs/ARCH8e4b-INDEX.md','docs/ARCH8e5-ROUTES.md','docs/ARCH8e6a-RETRY.md','docs/ARCH8e5ab-SELECTION-WITNESS.md','docs/ARCH8e5abcd-EMBEDDED-RECOVERY.md','docs/ARCH8e6-FINAL.md','docs/ARCH8e7-MAINTENANCE.md','docs/ARCH8e8-FINAL.md','docs/USER-GUIDE.md','docs/ADMIN-GUIDE.md','docs/TROUBLESHOOTING.md','docs/CLI-REFERENCE.md','docs/SAFE-STABLE-RC1-AUDIT.md','docs/SAFE-STABLE-RC2.md','docs/SAFE-STABLE.md','docs/FAST-ROADMAP.md','Core/Diagnostics/OPAOutlookContext.ps1','Core/Diagnostics/Test-OPAOutlookContext.ps1','Core/Diagnostics/ARCH8e8Acceptance.ps1','Core/Diagnostics/Test-OPAARCH8e8RecoveryEvidence.ps1','Core/Diagnostics/Test-OPAARCH8e8SourceParity.ps1','Core/Runtime/ARCH8e7Maintenance.ps1','docs/PROJECT-CONTEXT.md','AGENTS.md','Core/Diagnostics/Test-OPAHeldArchive.ps1','Core/Archive/ARCH8c6HeldReview.ps1','Core/Runtime/ARCH8b1Domain.ps1','Core/Runtime/Invoke-OPAARCH8b1Host.ps1','Core/Runtime/Start-OPAArchiveAtLogon.ps1','docs/ARCH8b1-DOMAIN-INSTALL.md','Tests/Runtime/ARCH7gRds.Tests.ps1','Tests/Archive/ARCH7fQuietAuto.Tests.ps1','Tests/Archive/ARCH8aLongAuto.Tests.ps1','Core/Archive/ARCH7cRecovery.ps1','Core/Archive/ARCH7eAuto.ps1','Core/Archive/ARCH7dSupervisor.ps1','Core/Archive/ARCH6Orchestration.ps1','Core/Archive/ARCH6Deferred.ps1','Tests/Archive/ARCH6SequenceAndSafety.Tests.ps1','BUILD-INFO.json')
             $stagedFiles=@(Get-ChildItem -LiteralPath $staged -Recurse -File -Force)
             $relativeFiles=@($stagedFiles | ForEach-Object {$_.FullName.Substring($staged.Length).TrimStart([char[]]@('\','/')).Replace('\','/')})
             foreach($required in $critical){
@@ -1101,21 +1143,21 @@ jobs:
               } finally {$stream.Dispose()}
               if($actual -ine (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash){throw ('ZIP content differs from staged file: '+$expected)}
             }
-            Write-Host 'PASS SAFE-STABLE-RC2 all staged ZIP entries and byte hashes; tracked root PowerShell inventory complete.'
+            Write-Host 'PASS SAFE-STABLE all staged ZIP entries and byte hashes; tracked root PowerShell inventory complete.'
           } finally {$archive.Dispose()}
           $hash=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           [IO.File]::WriteAllText((Join-Path $out ($base+'.sha256')),($hash+'  '+[IO.Path]::GetFileName($zip)+[char]10),(New-Object Text.UTF8Encoding($false)))
-          Write-Host ('SAFE-STABLE-RC2 ZIP SHA256: '+$hash)
-      - name: Upload tested project-only SAFE-STABLE-RC2 DEV ZIP
+          Write-Host ('SAFE-STABLE ZIP SHA256: '+$hash)
+      - name: Upload tested project-only SAFE-STABLE ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: OutlookPOP3Archive-2.6.5-SAFE-STABLE-RC2-dev
+          name: OutlookPOP3Archive-2.6.5-SAFE-STABLE
           path: |
-            ${{ runner.temp }}/OPA-SAFE-STABLE-RC2-Package/*.zip
-            ${{ runner.temp }}/OPA-SAFE-STABLE-RC2-Package/*.sha256
+            ${{ runner.temp }}/OPA-SAFE-STABLE-Package/*.zip
+            ${{ runner.temp }}/OPA-SAFE-STABLE-Package/*.sha256
           if-no-files-found: error
           retention-days: 14
-  publish-prerelease:
+  publish-release:
     needs: full-ci
     runs-on: windows-latest
     permissions:
@@ -1126,21 +1168,21 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: OutlookPOP3Archive-2.6.5-SAFE-STABLE-RC2-dev
-          path: ${{ runner.temp }}/OPA-SAFE-STABLE-RC2-Package
-      - name: Publish public test-only SAFE-STABLE-RC2 prerelease
+          name: OutlookPOP3Archive-2.6.5-SAFE-STABLE
+          path: ${{ runner.temp }}/OPA-SAFE-STABLE-Package
+      - name: Publish SAFE-STABLE controlled-scope release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference='Stop'
           $short=$env:GITHUB_SHA.Substring(0,8).ToLowerInvariant()
-          $base='OutlookPOP3Archive-2.6.5-SAFE-STABLE-RC2-dev-g'+$short
-          $dir=Join-Path $env:RUNNER_TEMP 'OPA-SAFE-STABLE-RC2-Package'
+          $base='OutlookPOP3Archive-2.6.5-SAFE-STABLE-g'+$short
+          $dir=Join-Path $env:RUNNER_TEMP 'OPA-SAFE-STABLE-Package'
           $zip=Join-Path $dir ($base+'.zip')
           $sha=Join-Path $dir ($base+'.sha256')
           if(-not (Test-Path -LiteralPath $zip -PathType Leaf) -or -not (Test-Path -LiteralPath $sha -PathType Leaf)){throw 'ZIP/checksum absent'}
           $expectedHash=(([IO.File]::ReadAllText($sha)).Trim() -split '\s+')[0]
           if($expectedHash -cnotmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine $expectedHash){throw 'Downloaded artifact SHA256 mismatch'}
-          $tag='outlookpop3archive-2.6.5-safe-stable-rc2-dev-g'+$short
-          gh release create $tag $zip $sha --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title ('OutlookPOP3Archive 2.6.5-SAFE-STABLE-RC2 DEV '+$short) --notes 'SAFE-STABLE-RC2 DEV: bounded private workspace cleanup and retained-residue diagnostics; production closed.' --prerelease
-          if($LASTEXITCODE -ne 0){throw 'GitHub prerelease publication failed'}
+          $tag='outlookpop3archive-2.6.5-safe-stable-g'+$short
+          gh release create $tag $zip $sha --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title ('OutlookPOP3Archive 2.6.5-SAFE-STABLE '+$short) --notes 'SAFE-STABLE: accepted RC2 runtime baseline for controlled POP3 deployments; legacy explicit consent gates remain, ProductionReady=False. See docs/SAFE-STABLE.md. Not universal production certification.' --latest=false
+          if($LASTEXITCODE -ne 0){throw 'GitHub SAFE-STABLE release publication failed'}

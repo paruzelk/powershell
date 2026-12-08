@@ -1,13 +1,15 @@
-﻿# OutlookPOP3Archive — SAFE-STABLE RC2 (DEV)
+﻿# OutlookPOP3Archive — 2.6.5-SAFE-STABLE
 
 ## Быстрый старт
 
-Архивация старой POP3-почты в локальные PST по годам/кварталам/месяцам. Windows PowerShell 5.1 STA, классический Outlook 2016–2019, обычный пользовательский сеанс. Только явно согласованный пилот; не production-релиз. Перед запуском: резервная копия, точный POP3 PST, проверенный ZIP.
+Архивация старой POP3-почты в локальные PST по годам/кварталам/месяцам. Windows PowerShell 5.1 STA, классический Outlook 2016–2019, обычный пользовательский сеанс. SAFE-STABLE — зафиксированная версия Safe для согласованных локальных и RDS POP3-развёртываний. Сохраняются явные ConfirmDev/ConfirmTest параметры, legacy guard и ProductionReady=False. Это не универсальный production permit и не утверждение о проверке всех возможных сред. Перед запуском: резервная копия, точный POP3 PST, проверенный ZIP.
 
 - [Руководство пользователя](docs/USER-GUIDE.md) — ручной и Auto, выбор срока, Compact.
 - [Руководство администратора](docs/ADMIN-GUIDE.md) — RDS/AD/GPO, Update, Task Scheduler.
 - [Диагностика](docs/TROUBLESHOOTING.md) — COM, Pending, Deferred, Held.
 - [CLI](docs/CLI-REFERENCE.md) — параметры и ограничения.
+- [Область приёмки SAFE-STABLE](docs/SAFE-STABLE.md).
+- [Роадмап Fast](docs/FAST-ROADMAP.md).
 - [Аудит RC1](docs/SAFE-STABLE-RC1-AUDIT.md).
 - [RC2: финальная очистка временных вложений](docs/SAFE-STABLE-RC2.md).
 
@@ -31,7 +33,7 @@ $opts = @{
 
 Дальше — исторические DEV записи, не актуальные инструкции запуска.
 
-## История разработки
+## Historical development / История разработки
 
 ## Актуальный запуск и документация
 
