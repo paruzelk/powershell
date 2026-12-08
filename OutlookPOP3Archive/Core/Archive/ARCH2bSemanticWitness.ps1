@@ -365,7 +365,16 @@ function Get-OPA265ARCH2bAttachmentWitnesses {
             # Unknown residue is never recursively deleted. Keep the initial
             # failure visible instead of replacing it with the cleanup error.
             if($null -ne $workspaceLease){
-                try{Close-OPA265ARCH2c2PrivateWorkspace -Workspace $workspaceLease}
+                try{
+                    # RC2 is limited to the recursive extended witness path.
+                    # Preserve any original capture error; only final private
+                    # residue is nonfatal, never the actual export/read proof.
+                    if($ExtendedAttachmentWitness -and $RecursiveEmbeddedWitness){
+                        Close-OPA265ARCH2c2PrivateWorkspace -Workspace $workspaceLease -RetainPrivateResidue
+                    }else{
+                        Close-OPA265ARCH2c2PrivateWorkspace -Workspace $workspaceLease
+                    }
+                }
                 catch{
                     if($null -ne $captureError){
                         throw ('ARCH5b AttachmentCleanupFailed: capture='+$captureError.Exception.Message+'; workspace cleanup='+$_.Exception.Message)

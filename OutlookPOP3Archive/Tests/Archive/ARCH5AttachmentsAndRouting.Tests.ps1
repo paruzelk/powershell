@@ -339,3 +339,87 @@ Describe 'ARCH5b private MSG cleanup and error preservation' {
         {Get-OPA265ARCH2bMailSemanticWitness -Mail $mail -ExtendedAttachmentWitness} | Should -Throw '*AttachmentCleanupFailed*capture=*original-capture-error*workspace cleanup=*secondary-cleanup-error*'
     }
 }
+
+Describe 'SAFE-STABLE-RC2 bounded final workspace disposal' {
+    It 'removes an empty private workspace on the recursive cleanup path' {
+        $w=New-OPA265ARCH2c2PrivateWorkspace -TemporaryDirectory $TestDrive
+        Close-OPA265ARCH2c2PrivateWorkspace -Workspace $w -RetainPrivateResidue
+        [IO.Directory]::Exists($w.WorkspacePath) | Should -BeFalse
+        $w.LeaseStream | Should -BeNullOrEmpty
+    }
+    It 'retains unknown contents, original private ACL and released lease with no success output' {
+        $w=New-OPA265ARCH2c2PrivateWorkspace -TemporaryDirectory $TestDrive
+        $p=Join-Path $w.WorkspacePath 'unknown.bin'
+        [IO.File]::WriteAllBytes($p,[byte[]]@(1,2,3))
+        $rows=@(Close-OPA265ARCH2c2PrivateWorkspace -Workspace $w -RetainPrivateResidue 3>&1)
+        @($rows | Where-Object {$_ -isnot [System.Management.Automation.WarningRecord]}).Count | Should -Be 0
+        ($rows -join ' ') | Should -Match 'AttachmentWorkspaceRetained'
+        [IO.File]::ReadAllBytes($p).Length | Should -Be 3
+        Assert-OPA265ARCH2c2PrivateWorkspaceAcl -WorkspacePath $w.WorkspacePath | Should -BeTrue
+        Get-OPA265ARCH2c2ObservedLeaseState -WorkspacePath $w.WorkspacePath | Should -BeExactly 'NotHeldAtObservation'
+    }
+    It 'retries boundedly when a sidecar disappears before final cleanup' {
+        $w=New-OPA265ARCH2c2PrivateWorkspace -TemporaryDirectory $TestDrive
+        $script:rc2Sidecar=Join-Path $w.WorkspacePath 'transient.bin'
+        [IO.File]::WriteAllBytes($script:rc2Sidecar,[byte[]]@(1))
+        Mock Start-Sleep {[IO.File]::Delete($script:rc2Sidecar)}
+        Close-OPA265ARCH2c2PrivateWorkspace -Workspace $w -RetainPrivateResidue
+        [IO.Directory]::Exists($w.WorkspacePath) | Should -BeFalse
+        Should -Invoke Start-Sleep -Times 1 -Exactly
+    }
+    It 'retains a late sidecar after ERROR_DIR_NOT_EMPTY without deleting it or recreating the lease' {
+        $w=New-OPA265ARCH2c2PrivateWorkspace -TemporaryDirectory $TestDrive
+        Mock Remove-OPARC2EmptyWorkspaceDirectory {
+            [IO.File]::WriteAllBytes((Join-Path $Path 'late.bin'),[byte[]]@(9,8))
+            [IO.Directory]::Delete($Path,$false)
+        }
+        Mock Start-Sleep {}
+        $rows=@(Close-OPA265ARCH2c2PrivateWorkspace -Workspace $w -RetainPrivateResidue 3>&1)
+        ($rows -join ' ') | Should -Match 'AttachmentWorkspaceRetained'
+        [IO.File]::Exists((Join-Path $w.WorkspacePath 'late.bin')) | Should -BeTrue
+        [IO.File]::Exists($w.LeasePath) | Should -BeFalse
+        Should -Invoke Remove-OPARC2EmptyWorkspaceDirectory -Times 1 -Exactly
+        Should -Invoke Start-Sleep -Times 2 -Exactly
+    }
+    It 'does not suppress an unrelated IO failure on directory deletion' {
+        $w=New-OPA265ARCH2c2PrivateWorkspace -TemporaryDirectory $TestDrive
+        Mock Remove-OPARC2EmptyWorkspaceDirectory {throw ([IO.IOException]::new('synthetic IO failure',-2147024864))}
+        {Close-OPA265ARCH2c2PrivateWorkspace -Workspace $w -RetainPrivateResidue} | Should -Throw '*synthetic IO failure*'
+        [IO.Directory]::Exists($w.WorkspacePath) | Should -BeTrue
+    }
+    It 'keeps ACL failure fatal even when residue retention is enabled' {
+        $w=New-OPA265ARCH2c2PrivateWorkspace -TemporaryDirectory $TestDrive
+        $p=Join-Path $w.WorkspacePath 'unknown.bin'
+        [IO.File]::WriteAllBytes($p,[byte[]]@(1))
+        Mock Assert-OPA265ARCH2c2PrivateWorkspaceAcl {throw 'synthetic ACL mismatch'}
+        {Close-OPA265ARCH2c2PrivateWorkspace -Workspace $w -RetainPrivateResidue} | Should -Throw '*synthetic ACL mismatch*'
+        [IO.File]::Exists($p) | Should -BeTrue
+    }
+    It 'preserves a complete witness exactly when only an unknown sidecar remains' {
+        $root=Join-Path $TestDrive ('rc2-'+[guid]::NewGuid().ToString('N'))
+        [void][IO.Directory]::CreateDirectory($root)
+        $a=New-ARCH2bFakeAttachment
+        $baseline=Get-OPA265ARCH2bMailSemanticWitness -Mail (New-ARCH2bFakeMail -Attachments @($a)) -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -TemporaryDirectory $root
+        $a | Add-Member -Force -MemberType ScriptMethod -Name SaveAsFile -Value {
+            param($file)
+            [IO.File]::WriteAllBytes($file,[byte[]]$this.Content)
+            [IO.File]::WriteAllBytes((Join-Path ([IO.Path]::GetDirectoryName($file)) 'sidecar.bin'),[byte[]]@(9))
+        }
+        $w=Get-OPA265ARCH2bMailSemanticWitness -Mail (New-ARCH2bFakeMail -Attachments @($a)) -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -TemporaryDirectory $root
+        Test-OPA265ARCH2bWitnessSchema -Witness $w | Should -BeTrue
+        ($w | ConvertTo-Json -Depth 10 -Compress) | Should -BeExactly ($baseline | ConvertTo-Json -Depth 10 -Compress)
+        @([IO.Directory]::GetDirectories($root)).Count | Should -Be 1
+    }
+    It 'never turns a failed capture into a witness even when the sidecar is retained' {
+        $root=Join-Path $TestDrive ('rc2-'+[guid]::NewGuid().ToString('N'))
+        [void][IO.Directory]::CreateDirectory($root)
+        $a=New-ARCH2bFakeAttachment
+        $a | Add-Member -Force -MemberType ScriptMethod -Name SaveAsFile -Value {
+            param($file)
+            [IO.File]::WriteAllBytes((Join-Path ([IO.Path]::GetDirectoryName($file)) 'sidecar.bin'),[byte[]]@(9))
+            throw 'original-capture-error-rc2'
+        }
+        {Get-OPA265ARCH2bMailSemanticWitness -Mail (New-ARCH2bFakeMail -Attachments @($a)) -ExtendedAttachmentWitness -RecursiveEmbeddedWitness -TemporaryDirectory $root} | Should -Throw '*original-capture-error-rc2*'
+        @([IO.Directory]::GetDirectories($root)).Count | Should -Be 1
+    }
+}

@@ -1,4 +1,4 @@
-﻿# OutlookPOP3Archive — SAFE-STABLE RC1 (DEV)
+﻿# OutlookPOP3Archive — SAFE-STABLE RC2 (DEV)
 
 ## Быстрый старт
 
@@ -9,6 +9,7 @@
 - [Диагностика](docs/TROUBLESHOOTING.md) — COM, Pending, Deferred, Held.
 - [CLI](docs/CLI-REFERENCE.md) — параметры и ограничения.
 - [Аудит RC1](docs/SAFE-STABLE-RC1-AUDIT.md).
+- [RC2: финальная очистка временных вложений](docs/SAFE-STABLE-RC2.md).
 
 ~~~powershell
 $opts = @{

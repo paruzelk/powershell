@@ -94,9 +94,69 @@ function New-OPA265ARCH2c2PrivateWorkspace {
         LeaseStream=$lease
     }
 }
+# RC2: only final workspace disposal, after the original lease/ACL fences.
+# A retained directory stays at its original private path, never reused.
+function Remove-OPARC2EmptyWorkspaceDirectory {
+    param([string]$Path)
+    [IO.Directory]::Delete($Path,$false)
+}
+function Complete-OPARC2PrivateWorkspaceClose {
+    param([string]$WorkspacePath,[string]$LeasePath,
+          [ValidateRange(1,5)][int]$Attempts=3,
+          [ValidateRange(0,1000)][int]$DelayMilliseconds=100)
+    $leaseRemoved=$false
+    for($attempt=1;$attempt -le $Attempts;$attempt++){
+        [void](Assert-OPA265ARCH2c2PrivateWorkspaceAcl -WorkspacePath $WorkspacePath)
+        $entries=@([IO.Directory]::GetFileSystemEntries($WorkspacePath))
+        if(-not $leaseRemoved){
+            if(-not [IO.File]::Exists($LeasePath) -or
+               (([IO.File]::GetAttributes($LeasePath) -band [IO.FileAttributes]::ReparsePoint) -ne 0)){
+                throw 'ARCH2c2 lease file missing or reparse point; manual review required.'
+            }
+            $residue=@($entries | Where-Object {$_ -ine $LeasePath})
+        }else{
+            # Never delete a newly appearing lease or any other late entry.
+            $residue=$entries
+        }
+        if($residue.Count -eq 0){
+            if(-not $leaseRemoved){
+                [IO.File]::Delete($LeasePath)
+                $leaseRemoved=$true
+            }
+            try{
+                Remove-OPARC2EmptyWorkspaceDirectory -Path $WorkspacePath
+                return
+            }catch{
+                # PowerShell may wrap the CLR IOException in MethodInvocationException.
+                # Only ERROR_DIR_NOT_EMPTY (145), not sharing/access/other IO.
+                $failure=$_.Exception
+                while($null -ne $failure.InnerException){$failure=$failure.InnerException}
+                if($failure -isnot [IO.IOException] -or ($failure.HResult -band 0xFFFF) -ne 145){throw}
+                [void](Assert-OPA265ARCH2c2PrivateWorkspaceAcl -WorkspacePath $WorkspacePath)
+                $residue=@([IO.Directory]::GetFileSystemEntries($WorkspacePath))
+                if($residue.Count -eq 0 -and $attempt -eq $Attempts){throw}
+            }
+        }
+        # Never follow or remove unexpected entries, including directories.
+        # A visible reparse point remains a security failure, not a soft warning.
+        foreach($entry in $residue){
+            if(([IO.File]::GetAttributes($entry) -band [IO.FileAttributes]::ReparsePoint) -ne 0){
+                throw 'ARCH2c2 unexpected workspace reparse point; manual review required.'
+            }
+        }
+        if($attempt -eq $Attempts){
+            [void](Assert-OPA265ARCH2c2PrivateWorkspaceAcl -WorkspacePath $WorkspacePath)
+            # No success-stream output (witness result count must not change).
+            Write-Warning ('OPA RC2 AttachmentWorkspaceRetained: workspace='+[IO.Path]::GetFileName($WorkspacePath)+'; reason=UnexpectedEntries; manual review required.') -WarningAction Continue
+            return
+        }
+        if($DelayMilliseconds -gt 0){Start-Sleep -Milliseconds $DelayMilliseconds}
+    }
+}
+
 function Close-OPA265ARCH2c2PrivateWorkspace {
     [CmdletBinding()]
-    param([Parameter(Mandatory=$true)][object]$Workspace)
+    param([Parameter(Mandatory=$true)][object]$Workspace,[switch]$RetainPrivateResidue)
     $workspacePath=[string]$Workspace.WorkspacePath
     $leasePath=[string]$Workspace.LeasePath
     $name=[IO.Path]::GetFileName($workspacePath)
@@ -116,6 +176,10 @@ function Close-OPA265ARCH2c2PrivateWorkspace {
     if(-not [IO.File]::Exists($leasePath) -or
        (([IO.File]::GetAttributes($leasePath) -band [IO.FileAttributes]::ReparsePoint) -ne 0)){
         throw 'ARCH2c2 lease file missing or reparse point; manual review required.'
+    }
+    if($RetainPrivateResidue){
+        Complete-OPARC2PrivateWorkspaceClose -WorkspacePath $workspacePath -LeasePath $leasePath
+        return
     }
     # Do not recursively remove files: unexpected payloads remain for review.
     if(@([IO.Directory]::GetFileSystemEntries($workspacePath)).Count -ne 1){
