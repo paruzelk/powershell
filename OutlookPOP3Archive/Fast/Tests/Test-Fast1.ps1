@@ -9,13 +9,16 @@ function Write-Text([string]$Path,[string]$Text){[IO.File]::WriteAllText($Path,$
 function Json($Object){ConvertTo-Json -InputObject $Object -Compress -Depth 12}
 $root=Join-Path $env:TEMP ('OPA-Fast1Fixture-'+[guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($root)
-$src=Join-Path $root 'Original\mail.pst'
-$other=Join-Path $root 'Original\other.pst'
-$archive=Join-Path $root 'Original\mail.Archive-2025.pst'
+# The persisted fixture models canonical history identities. Keep the original
+# runner-derived spelling for the probe input so the test exercises normalization.
+$inputSource=Join-Path $root 'Original\mail.pst'
+$src=[IO.Path]::GetFullPath($inputSource)
+$other=[IO.Path]::GetFullPath((Join-Path $root 'Original\other.pst'))
+$archive=[IO.Path]::GetFullPath((Join-Path $root 'Original\mail.Archive-2025.pst'))
 $id='20261209-101010-abcd1234'
 $nonce='00112233445566778899aabbccddeeff'
 $probe=Join-Path $PSScriptRoot '..\Test-OPAFastHistory.ps1'
-$opts=@{OriginalSourcePst=$src;SourceStoreId='STORE1';ProfileName='TestProfile';ExistingArchiveParts=0;ConfirmOfflineCopy=$true}
+$opts=@{OriginalSourcePst=$inputSource;SourceStoreId='STORE1';ProfileName='TestProfile';ExistingArchiveParts=0;ConfirmOfflineCopy=$true}
 function New-Fixture([string]$Name){$d=Join-Path $root $Name;[void][IO.Directory]::CreateDirectory($d);$d}
 function Run-History([string]$Directory,[string]$Expected,[string]$Name,[int]$Archives=0){
     $params=$opts.Clone();$params.ExistingArchiveParts=$Archives
@@ -65,7 +68,7 @@ try{
     [void](Run-History $d 'NeedsReview' 'existing archive without index' 1)
     $d=New-Fixture 'completed';New-Completed $d;Index $d @((New-Row))
     $r=Run-History $d 'NeedsProofReview' 'completed shape never proof'
-    $fixturePathMatches = $src -ieq ([IO.Path]::GetFullPath($src))
+    $fixturePathMatches = $inputSource -ieq $src
     Write-Host ('FAST1 history fixture: counts source={0} exclusions={1} checkpoints={2}; fixture path matches GetFullPath={3}' -f $r.SourceIndexCount,$r.ExclusionCount,$r.CheckpointCount,$fixturePathMatches)
     Assert-True ($r.SourceIndexCount -eq 1 -and $r.ExclusionCount -eq 1) 'source index exclusion count'
     $d=New-Fixture 'enrichment';New-Completed $d
