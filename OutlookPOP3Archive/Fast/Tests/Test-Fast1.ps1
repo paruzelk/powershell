@@ -50,10 +50,16 @@ function Native([string]$Command,[string]$Request,[int]$Code,[string]$Pattern,[s
     try{
         [void]$p.Handle
         $out=$p.StandardOutput.ReadToEndAsync();$err=$p.StandardError.ReadToEndAsync()
+        $pre=$p.StandardInput.Encoding.GetPreamble().Length
         $b=[Text.Encoding]::ASCII.GetBytes($Request)
         $p.StandardInput.BaseStream.Write($b,0,$b.Length);$p.StandardInput.Close()
         if(-not $p.WaitForExit(10000)){throw 'Native protocol test timed out'}
         if(-not $out.Wait(2000) -or -not $err.Wait(2000)){throw 'Native protocol stream timeout'}
+        if($p.ExitCode -ne $Code -or $out.Result.Trim() -cnotmatch $Pattern -or $err.Result){
+            $reply = [regex]::Replace($out.Result.Trim(), '[^ -~]', '?')
+            if($reply.Length -gt 160){$reply=$reply.Substring(0,160)}
+            Write-Host ('FAST1 native fixture {0}: exit={1}, reply={2}, stderrChars={3}, stdinPreambleBytes={4}' -f $Name,$p.ExitCode,$reply,$err.Result.Length,$pre)
+        }
         Assert-True ($p.ExitCode -eq $Code -and $out.Result.Trim() -cmatch $Pattern -and -not $err.Result) $Name
     }finally{if(-not $p.HasExited){$p.Kill()};$p.Dispose()}
 }
