@@ -1,0 +1,107 @@
+﻿#requires -Version 5.1
+[CmdletBinding()]
+param([Parameter(Mandatory=$true)][string]$HelperPath,[Parameter(Mandatory=$true)][ValidateSet(32,64)][int]$ExpectedBits)
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$passed=0
+function Assert-True([bool]$Condition,[string]$Name){if(-not $Condition){throw "FAIL $Name"};Write-Host "PASS $Name";$script:passed++}
+function Write-Text([string]$Path,[string]$Text){[IO.File]::WriteAllText($Path,$Text,[Text.UTF8Encoding]::new($false))}
+function Json($Object){ConvertTo-Json -InputObject $Object -Compress -Depth 12}
+$root=Join-Path $env:TEMP ('OPA-Fast1Fixture-'+[guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($root)
+$src=Join-Path $root 'Original\mail.pst'
+$other=Join-Path $root 'Original\other.pst'
+$archive=Join-Path $root 'Original\mail.Archive-2025.pst'
+$id='20261209-101010-abcd1234'
+$nonce='00112233445566778899aabbccddeeff'
+$probe=Join-Path $PSScriptRoot '..\Test-OPAFastHistory.ps1'
+$opts=@{OriginalSourcePst=$src;SourceStoreId='STORE1';ProfileName='TestProfile';ExistingArchiveParts=0;ConfirmOfflineCopy=$true}
+function New-Fixture([string]$Name){$d=Join-Path $root $Name;[void][IO.Directory]::CreateDirectory($d);$d}
+function Run-History([string]$Directory,[string]$Expected,[string]$Name,[int]$Archives=0){
+    $params=$opts.Clone();$params.ExistingArchiveParts=$Archives
+    $before=@(Get-ChildItem -LiteralPath $Directory -File -Force | Sort-Object Name | ForEach-Object {$_.Name+':'+(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash})
+    $r=& $probe -HistoryDirectory $Directory @params
+    $after=@(Get-ChildItem -LiteralPath $Directory -File -Force | Sort-Object Name | ForEach-Object {$_.Name+':'+(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash})
+    Assert-True ($r.Status -ceq $Expected -and $r.SnapshotUnchanged -and -not $r.WriterPermit -and -not $r.ProductionReady -and $r.MoveInvocations -eq 0 -and -not $r.FullProofValidated -and ($before -join '|') -ceq ($after -join '|')) $Name
+    return $r
+}
+function New-Completed([string]$Directory,[string]$Path=$src,[int]$Verified=1){
+    $tx=[ordered]@{TransactionId=$id;SourcePst=$Path;SchemaVersion='2.5.4';Status='Completed';Verified=$Verified}
+    Write-Text (Join-Path $Directory ($id+'.json')) (Json $tx)
+    if($Verified -gt 0){
+        Write-Text (Join-Path $Directory ($id+'.steps.jsonl')) ('{"Step":"synthetic-only"}'+[char]10)
+        Write-Text (Join-Path $Directory ($id+'.arch4.operations.jsonl')) ('{"Fixture":"not-proof"}'+[char]10)
+    }
+}
+function New-Row([string]$ArchiveId='B1',[string]$Source=$src){
+    [ordered]@{SourceEntryId='A1';SourcePst=$Source;TransactionId=$id;ArchiveEntryId=$ArchiveId;ArchivePst=$archive;TargetFolderPath='\Archive\2025';SourceFolderPath='\Inbox';ArchiveGrouping='YearQuarter'}
+}
+function Index([string]$Directory,$Rows){
+    $lines=@(foreach($row in $Rows){Json $row})
+    Write-Text (Join-Path $Directory 'DuplicateIndex.jsonl') (($lines -join [string][char]10)+[char]10)
+}
+function Native([string]$Command,[string]$Request,[int]$Code,[string]$Pattern,[string]$Name){
+    $si=[Diagnostics.ProcessStartInfo]::new();$si.FileName=$HelperPath;$si.Arguments=$Command;$si.UseShellExecute=$false;$si.CreateNoWindow=$true
+    $si.RedirectStandardInput=$true;$si.RedirectStandardOutput=$true;$si.RedirectStandardError=$true
+    $p=[Diagnostics.Process]::Start($si)
+    try{
+        [void]$p.Handle
+        $out=$p.StandardOutput.ReadToEndAsync();$err=$p.StandardError.ReadToEndAsync()
+        $b=[Text.Encoding]::ASCII.GetBytes($Request)
+        $p.StandardInput.BaseStream.Write($b,0,$b.Length);$p.StandardInput.Close()
+        if(-not $p.WaitForExit(10000)){throw 'Native protocol test timed out'}
+        if(-not $out.Wait(2000) -or -not $err.Wait(2000)){throw 'Native protocol stream timeout'}
+        Assert-True ($p.ExitCode -eq $Code -and $out.Result.Trim() -cmatch $Pattern -and -not $err.Result) $Name
+    }finally{if(-not $p.HasExited){$p.Kill()};$p.Dispose()}
+}
+try{
+    foreach($name in @('Test-OPAFastHistory.ps1','Invoke-OPAFastDiscovery.ps1')){
+        $path=Join-Path (Split-Path $PSScriptRoot -Parent) $name
+        $b=[IO.File]::ReadAllBytes($path);$tokens=$null;$errors=$null
+        [void][Management.Automation.Language.Parser]::ParseFile($path,[ref]$tokens,[ref]$errors)
+        Assert-True ($b[0] -eq 239 -and $b[1] -eq 187 -and $b[2] -eq 191 -and @($errors).Count -eq 0) ('BOM and AST '+$name)
+    }
+    $d=New-Fixture 'empty';[void](Run-History $d 'ReadOnlyCompatible' 'empty copy')
+    [void](Run-History $d 'NeedsReview' 'existing archive without index' 1)
+    $d=New-Fixture 'completed';New-Completed $d;Index $d @((New-Row))
+    $r=Run-History $d 'NeedsProofReview' 'completed shape never proof';Assert-True ($r.SourceIndexCount -eq 1 -and $r.ExclusionCount -eq 1) 'source index exclusion count'
+    $d=New-Fixture 'enrichment';New-Completed $d
+    Write-Text (Join-Path $d 'DuplicateIndex.json') (Json ([ordered]@{SchemaVersion='1.2';Entries=@((New-Row ''))}))
+    Index $d @((New-Row));[void](Run-History $d 'NeedsProofReview' 'legacy empty archive identity enrichment')
+    $d=New-Fixture 'foreign';New-Completed $d $other;Index $d @((New-Row 'B1' $other))
+    $r=Run-History $d 'NeedsProofReview' 'foreign history scope';Assert-True ($r.SourceIndexCount -eq 0 -and $r.ExclusionCount -eq 0) 'foreign index not excluded from selected scope'
+    $d=New-Fixture 'conflict';New-Completed $d;Index $d @((New-Row 'B1'),(New-Row 'B2'));[void](Run-History $d 'Blocked' 'conflicting duplicate index')
+    $d=New-Fixture 'torn';Write-Text (Join-Path $d 'DuplicateIndex.jsonl') '{"SourceEntryId":"A1"}';[void](Run-History $d 'Blocked' 'torn JSONL')
+    $d=New-Fixture 'badjson';Write-Text (Join-Path $d 'DuplicateIndex.jsonl') ('{bad}'+[char]10);[void](Run-History $d 'Blocked' 'malformed JSONL')
+    $d=New-Fixture 'missingproof';New-Completed $d;Remove-Item -LiteralPath (Join-Path $d ($id+'.arch4.operations.jsonl'));Index $d @((New-Row));[void](Run-History $d 'Blocked' 'missing original proof')
+    $d=New-Fixture 'count';New-Completed $d;[void](Run-History $d 'Blocked' 'index count mismatch')
+    $d=New-Fixture 'pending';New-Completed $d
+    $pending=[ordered]@{Schema='2.6.5-ARCH4.Pending.1';SourcePst=$src;SourceStoreId='STORE1';Profile='TestProfile';TransactionId=$id}
+    Write-Text (Join-Path $d 'ARCH4.pending') (Json $pending);[void](Run-History $d 'NeedsSafeRecovery' 'matching Safe pending')
+    $pending.SourceStoreId='FOREIGN';Write-Text (Join-Path $d 'ARCH4.pending') (Json $pending);[void](Run-History $d 'Blocked' 'foreign Safe pending')
+    Write-Text (Join-Path $d 'Fast.pending') '{}';[void](Run-History $d 'Blocked' 'dual pending')
+    $d=New-Fixture 'unknownfast';Write-Text (Join-Path $d 'Fast.pending') '{}';[void](Run-History $d 'Blocked' 'unknown Fast pending schema')
+    $d=New-Fixture 'ledger';New-Completed $d
+    Index $d @((New-Row))
+    $ledger=[ordered]@{Schema='2.6.5-ARCH6f3a.Deferred.1';TransactionId=$id;SourcePst=$src;StoreId='STORE1';Profile='TestProfile';Rows=@([ordered]@{EntryId='D1'})}
+    Write-Text (Join-Path $d ('ARCH6-deferred-'+$id+'.jsonl')) ((Json $ledger)+[char]10)
+    $ledger.Schema='2.6.5-ARCH8a3.Held.1';$ledger.Rows=@([ordered]@{SourceEntryId='H1'})
+    Write-Text (Join-Path $d ('ARCH8a3-held-'+$id+'.json')) (Json $ledger)
+    $ledger.Schema='2.6.5-ARCH6f3c2.HistoricalThreat.1';$ledger.Rows=@([ordered]@{EntryId='T1'})
+    Write-Text (Join-Path $d ('ARCH6-threat-'+$id+'.jsonl')) ((Json $ledger)+[char]10)
+    $r=Run-History $d 'NeedsProofReview' 'ledger structural exclusions';Assert-True ($r.HeldCount -eq 1 -and $r.DeferredCount -eq 1 -and $r.ThreatCount -eq 1 -and $r.ExclusionCount -eq 4) 'all ledger dispositions excluded'
+    $ledger.StoreId='FOREIGN';Write-Text (Join-Path $d ('ARCH6-threat-'+$id+'.jsonl')) ((Json $ledger)+[char]10);[void](Run-History $d 'Blocked' 'ledger store mismatch')
+    $d=New-Fixture ('Unicode-'+[char]0x0422+[char]0x0435+[char]0x0441+[char]0x0442);[void](Run-History $d 'ReadOnlyCompatible' 'Unicode copy path')
+    $req=(@('OPA-FAST1/1',$nonce,'1','1','AABB','CCDD') -join [string][char]10)+[char]10
+    Native '--validate-request' $req 0 ('^OPA-FAST1/1 '+$nonce+' ValidRequest '+$ExpectedBits+' 0$') 'native protocol and architecture'
+    Native '--validate-request' ($req.Replace('OPA-FAST1/1','OPA-FAST1/2')) 2 '^OPA-FAST1/1 - Blocked Version ' 'native unknown protocol'
+    Native '--validate-request' ($req.Replace('AABB','AAB')) 2 '^OPA-FAST1/1 - Blocked Hex ' 'native odd hex'
+    Native '--validate-request' ($req+'extra') 2 '^OPA-FAST1/1 - Blocked TrailingInput ' 'native trailing input'
+    Native '--validate-request' ($req.Replace('AABB',('A'*8194))) 2 '^OPA-FAST1/1 - Blocked Protocol ' 'native oversized input'
+    Native '--move' '' 2 '^OPA-FAST1/1 - Blocked Arguments ' 'native no writer command'
+    Native '--probe' ($req.Replace(([string][char]10+'1'+[char]10+'1'+[char]10),([string][char]10+'4294967295'+[char]10+'1'+[char]10))) 2 ('^OPA-FAST1/1 '+$nonce+' Blocked ProcessIdentity ') 'native invalid Outlook process rejected before MAPI'
+    $discovery=Join-Path $PSScriptRoot '..\Invoke-OPAFastDiscovery.ps1'
+    $fake=& $discovery -SourcePst $src -ProfileName TestProfile -HelperPath $HelperPath -HelperSha256 ('0'*64) -ConfirmTestDiscovery
+    Assert-True ($fake.Status -eq 'Blocked' -and -not $fake.WriterPermit -and $fake.MoveInvocations -eq 0) 'controller invalid source rejected before Outlook'
+    Write-Host "FAST1 PASS: $passed synthetic checks; no live Outlook/MAPI logon or Move"
+}finally{Remove-Item -LiteralPath $root -Recurse -Force}
