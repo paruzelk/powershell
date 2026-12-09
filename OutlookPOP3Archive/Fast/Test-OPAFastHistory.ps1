@@ -92,7 +92,7 @@ try{
     $safePending=$before.ContainsKey('ARCH4.pending')
     $fastPending=$before.ContainsKey('Fast.pending')
     if($safePending -and ($fastPending -or $before.ContainsKey('FastHistory'))){throw 'MultipleOrUnknownModeOwners'}
-    if($fastPending){$status='NeedsFastRecovery';$reason='UnvalidatedFastPending'}
+    if($fastPending){throw 'UnknownFastPendingSchema'}
     elseif($safePending){
         $p=Read-Object (TextFile 'ARCH4.pending')
         if((Field $p 'Schema') -cne '2.6.5-ARCH4.Pending.1' -or (Field $p 'TransactionId') -cnotmatch '^\d{8}-\d{6}-[a-f0-9]{8}$' -or (Field $p 'SourcePst') -ine $source -or (Field $p 'SourceStoreId') -ine $SourceStoreId -or (Field $p 'Profile') -ine $ProfileName -or -not $before.ContainsKey(([string](Field $p 'TransactionId')+'.json'))){throw 'UnknownOrForeignSafePending'}
