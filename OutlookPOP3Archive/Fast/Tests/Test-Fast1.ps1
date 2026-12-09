@@ -64,7 +64,10 @@ try{
     $d=New-Fixture 'empty';[void](Run-History $d 'ReadOnlyCompatible' 'empty copy')
     [void](Run-History $d 'NeedsReview' 'existing archive without index' 1)
     $d=New-Fixture 'completed';New-Completed $d;Index $d @((New-Row))
-    $r=Run-History $d 'NeedsProofReview' 'completed shape never proof';Assert-True ($r.SourceIndexCount -eq 1 -and $r.ExclusionCount -eq 1) 'source index exclusion count'
+    $r=Run-History $d 'NeedsProofReview' 'completed shape never proof'
+    $fixturePathMatches = $src -ieq ([IO.Path]::GetFullPath($src))
+    Write-Host ('FAST1 history fixture: counts source={0} exclusions={1} checkpoints={2}; fixture path matches GetFullPath={3}' -f $r.SourceIndexCount,$r.ExclusionCount,$r.CheckpointCount,$fixturePathMatches)
+    Assert-True ($r.SourceIndexCount -eq 1 -and $r.ExclusionCount -eq 1) 'source index exclusion count'
     $d=New-Fixture 'enrichment';New-Completed $d
     Write-Text (Join-Path $d 'DuplicateIndex.json') (Json ([ordered]@{SchemaVersion='1.2';Entries=@((New-Row ''))}))
     Index $d @((New-Row));[void](Run-History $d 'NeedsProofReview' 'legacy empty archive identity enrichment')
