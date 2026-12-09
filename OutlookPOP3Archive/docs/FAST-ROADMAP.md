@@ -24,3 +24,7 @@
 
 SAFE-STABLE CI 48073194438 и публикация PASS, 5121/168. Отдельная ветка Fast создана от f2236661ac7d08698e5cefe0c15b3a7cbddeeb46. [FAST0 — архитектурный аудит и контракт](FAST0-ARCHITECTURE.md) подготовлен; исполняемая совместимость и уровень доказательства ещё не приняты. Следующий этап FAST1: read-only history fixture probe, native discovery/IPC, отдельный non-publishing CI. До FAST2 требуется согласование гарантий и доказанный барьер старого Safe writer в тестовой области. Никакого MAPI writer или RDS deployment в FAST0/FAST1.
 
+
+## FAST1 — 09.12.2026
+
+[Read-only implementation and acceptance](FAST1-READONLY.md) committed; CI and live discovery pending. Structural history scan is not original proof replay. Do not advance to FAST2 until actual build/test evidence, local identity review and isolated backup/legacy writer exclusion plus explicit reduced guarantee acceptance. No production writer.
