@@ -11,6 +11,9 @@
 #include <stdexcept>
 #include <cstdint>
 #include <algorithm>
+#include <io.h>
+#include <fcntl.h>
+#include <cstdio>
 namespace mapistub { void ForceOutlookMAPI(bool); }
 struct Failure { const char* stage; HRESULT hr; };
 void check(HRESULT hr,const char* stage) { if(hr!=S_OK) throw Failure{stage,hr}; }
@@ -113,6 +116,7 @@ int main(int argc,char** argv){
         if(argc!=2)throw Failure{"Arguments",E_INVALIDARG};
         std::string command(argv[1]);if(command!="--probe"&&command!="--validate-request")throw Failure{"Arguments",E_INVALIDARG};
         // PowerShell sends ASCII, with LF only. Binary mode avoids CR translation.
+        if(_setmode(_fileno(stdin),_O_BINARY)==-1)throw Failure{"InputMode",E_FAIL};
         auto r=parse(std::cin);nonce=r.nonce;
         ULONG n=command=="--probe"?discover(r):0;
         std::cout<<"OPA-FAST1/1 "<<nonce<<" "<<(command=="--probe"?"MatchedStoreRoot":"ValidRequest")<<" "<<sizeof(void*)*8<<" "<<n<<"\n";return 0;
