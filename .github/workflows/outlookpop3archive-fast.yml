@@ -1,0 +1,85 @@
+name: OutlookPOP3Archive FAST1 read-only Windows
+on:
+  push:
+    branches: [feature/outlookpop3archive-2.6.5-fast]
+    paths:
+      - 'OutlookPOP3Archive/Fast/**'
+      - 'OutlookPOP3Archive/docs/FAST*.md'
+      - 'OutlookPOP3Archive/docs/PROJECT-CONTEXT.md'
+      - '.github/workflows/outlookpop3archive-fast.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fast1:
+    name: FAST1 ${{ matrix.arch }} build and synthetic checks
+    runs-on: windows-2022
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: Win32
+            bits: 32
+          - arch: x64
+            bits: 64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify frozen Safe baseline
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $base='f2236661ac7d08698e5cefe0c15b3a7cbddeeb46'
+          git merge-base --is-ancestor $base HEAD
+          if($LASTEXITCODE -ne 0){throw 'Safe baseline is not an ancestor'}
+          $changed=@(git diff --name-only $base HEAD)
+          if($LASTEXITCODE -ne 0){throw 'Safe baseline diff failed'}
+          foreach($p in $changed){
+            if($p -cnotmatch '^(OutlookPOP3Archive/Fast/|OutlookPOP3Archive/docs/(FAST[^/]*\.md|PROJECT-CONTEXT\.md)$|\.github/workflows/outlookpop3archive-fast\.yml$)'){throw "Unexpected change outside isolated Fast: $p"}
+          }
+      - name: Fetch pinned Microsoft MAPIStubLibrary
+        uses: actions/checkout@v4
+        with:
+          repository: microsoft/MAPIStubLibrary
+          ref: 6be25b93855b947b4799b22323e8d50162d07560
+          path: _mapistub
+          persist-credentials: false
+      - name: Configure and build native read-only helper
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $pin=(git -C _mapistub rev-parse HEAD).Trim()
+          if($LASTEXITCODE -ne 0 -or $pin -cne '6be25b93855b947b4799b22323e8d50162d07560'){throw 'MAPI dependency revision mismatch'}
+          cmake -S OutlookPOP3Archive/Fast -B _fastbuild -G "Visual Studio 17 2022" -A "${{ matrix.arch }}" "-DMAPI_STUB_ROOT=$pwd\_mapistub"
+          if($LASTEXITCODE -ne 0){throw 'CMake configure failed'}
+          cmake --build _fastbuild --config Release --parallel 2
+          if($LASTEXITCODE -ne 0){throw 'Native build failed'}
+      - name: Execute read-only fixtures and protocol checks
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if($PSVersionTable.PSVersion.Major -ne 5){throw 'Windows PowerShell 5.1 required'}
+          $helper=(Resolve-Path '_fastbuild/Release/OPAFast1Probe.exe').Path
+          & ./OutlookPOP3Archive/Fast/Tests/Test-Fast1.ps1 -HelperPath $helper -ExpectedBits ${{ matrix.bits }}
+      - name: Stage isolated diagnostic artifact and hashes
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory -Path _fastartifact | Out-Null
+          Copy-Item _fastbuild/Release/OPAFast1Probe.exe _fastartifact/
+          Copy-Item OutlookPOP3Archive/Fast/Invoke-OPAFastDiscovery.ps1,OutlookPOP3Archive/Fast/Test-OPAFastHistory.ps1 _fastartifact/
+          Copy-Item OutlookPOP3Archive/docs/FAST1-READONLY.md _fastartifact/
+          Get-ChildItem _mapistub -File -Filter 'LICENSE*' | Copy-Item -Destination _fastartifact/
+          $info=[ordered]@{Schema='OPA.Fast1.Build.1';SourceCommit=$env:GITHUB_SHA;SafeBaseline='f2236661ac7d08698e5cefe0c15b3a7cbddeeb46';MAPIStubCommit='6be25b93855b947b4799b22323e8d50162d07560';NativeBits=${{ matrix.bits }};WriterPermit=$false;ProductionReady=$false;LiveOutlookTested=$false}
+          [IO.File]::WriteAllText("$pwd\_fastartifact\BUILD-INFO.json",($info | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
+          $lines=@(Get-ChildItem _fastartifact -File | Sort-Object Name | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(),$_.Name })
+          [IO.File]::WriteAllLines("$pwd\_fastartifact\SHA256SUMS.txt",[string[]]$lines,[Text.UTF8Encoding]::new($false))
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OutlookPOP3Archive-FAST1-${{ matrix.arch }}-${{ github.sha }}
+          path: _fastartifact/
+          if-no-files-found: error
+          retention-days: 14
