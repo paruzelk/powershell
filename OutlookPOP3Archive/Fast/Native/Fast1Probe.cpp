@@ -39,6 +39,11 @@ uint64_t number(const std::string& s){
 }
 struct Request {std::string nonce; DWORD pid; uint64_t start; std::vector<BYTE> store,root;};
 Request parse(std::istream& in) {
+    // Windows PowerShell's redirected stdin StreamWriter may emit a UTF-8 BOM.
+    // Accept one exact preamble only before the protocol header; payload stays ASCII.
+    if(in.peek()==0xef){
+        if(in.get()!=0xef||in.get()!=0xbb||in.get()!=0xbf)throw Failure{"Protocol",E_INVALIDARG};
+    }
     if(line(in,32)!="OPA-FAST1/1")throw Failure{"Version",E_INVALIDARG};
     auto nonce=line(in,32); if(nonce.size()!=32||hex(nonce).size()!=16)throw Failure{"Nonce",E_INVALIDARG};
     auto pid=number(line(in,10));auto start=number(line(in,20));if(!pid||pid>MAXDWORD||!start)throw Failure{"Process",E_INVALIDARG};
@@ -115,7 +120,7 @@ int main(int argc,char** argv){
     try{
         if(argc!=2)throw Failure{"Arguments",E_INVALIDARG};
         std::string command(argv[1]);if(command!="--probe"&&command!="--validate-request")throw Failure{"Arguments",E_INVALIDARG};
-        // PowerShell sends ASCII, with LF only. Binary mode avoids CR translation.
+        // ASCII protocol lines use LF; binary mode preserves framing and any Windows UTF-8 preamble.
         if(_setmode(_fileno(stdin),_O_BINARY)==-1)throw Failure{"InputMode",E_FAIL};
         auto r=parse(std::cin);nonce=r.nonce;
         ULONG n=command=="--probe"?discover(r):0;

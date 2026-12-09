@@ -43,7 +43,7 @@ function Index([string]$Directory,$Rows){
     $lines=@(foreach($row in $Rows){Json $row})
     Write-Text (Join-Path $Directory 'DuplicateIndex.jsonl') (($lines -join [string][char]10)+[char]10)
 }
-function Native([string]$Command,[string]$Request,[int]$Code,[string]$Pattern,[string]$Name){
+function Native([string]$Command,[string]$Request,[int]$Code,[string]$Pattern,[string]$Name,[switch]$ExtraBom){
     $si=[Diagnostics.ProcessStartInfo]::new();$si.FileName=$HelperPath;$si.Arguments=$Command;$si.UseShellExecute=$false;$si.CreateNoWindow=$true
     $si.RedirectStandardInput=$true;$si.RedirectStandardOutput=$true;$si.RedirectStandardError=$true
     $p=[Diagnostics.Process]::Start($si)
@@ -52,6 +52,11 @@ function Native([string]$Command,[string]$Request,[int]$Code,[string]$Pattern,[s
         $out=$p.StandardOutput.ReadToEndAsync();$err=$p.StandardError.ReadToEndAsync()
         $pre=$p.StandardInput.Encoding.GetPreamble().Length
         $b=[Text.Encoding]::ASCII.GetBytes($Request)
+        if($ExtraBom){
+            $preamble=[byte[]]@(239,187,191)
+            if($pre -eq 0){$preamble += $preamble}
+            $b=[byte[]]($preamble+$b)
+        }
         $p.StandardInput.BaseStream.Write($b,0,$b.Length);$p.StandardInput.Close()
         if(-not $p.WaitForExit(10000)){throw 'Native protocol test timed out'}
         if(-not $out.Wait(2000) -or -not $err.Wait(2000)){throw 'Native protocol stream timeout'}
@@ -106,6 +111,7 @@ try{
     $d=New-Fixture ('Unicode-'+[char]0x0422+[char]0x0435+[char]0x0441+[char]0x0442);[void](Run-History $d 'ReadOnlyCompatible' 'Unicode copy path')
     $req=(@('OPA-FAST1/1',$nonce,'1','1','AABB','CCDD') -join [string][char]10)+[char]10
     Native '--validate-request' $req 0 ('^OPA-FAST1/1 '+$nonce+' ValidRequest '+$ExpectedBits+' 0$') 'native protocol and architecture'
+    Native '--validate-request' $req 2 '^OPA-FAST1/1 - Blocked Protocol ' 'native duplicate UTF-8 preamble rejected' -ExtraBom
     Native '--validate-request' ($req.Replace('OPA-FAST1/1','OPA-FAST1/2')) 2 '^OPA-FAST1/1 - Blocked Version ' 'native unknown protocol'
     Native '--validate-request' ($req.Replace('AABB','AAB')) 2 '^OPA-FAST1/1 - Blocked Hex ' 'native odd hex'
     Native '--validate-request' ($req+'extra') 2 '^OPA-FAST1/1 - Blocked TrailingInput ' 'native trailing input'
