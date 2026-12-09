@@ -121,5 +121,34 @@ try{
     $discovery=Join-Path $PSScriptRoot '..\Invoke-OPAFastDiscovery.ps1'
     $fake=& $discovery -SourcePst $src -ProfileName TestProfile -HelperPath $HelperPath -HelperSha256 ('0'*64) -ConfirmTestDiscovery
     Assert-True ($fake.Status -eq 'Blocked' -and -not $fake.WriterPermit -and $fake.MoveInvocations -eq 0) 'controller invalid source rejected before Outlook'
+    # Execute the exact parser from the controller AST, without executing its
+    # mandatory discovery parameters or attaching to a real Outlook instance.
+    $tok=$null;$parseErrors=$null
+    $ast=[Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $discovery).Path,[ref]$tok,[ref]$parseErrors)
+    $parser=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'ConvertFrom-OPAFast1NativeFailure'},$true)
+    if($parseErrors.Count -ne 0 -or $null -eq $parser){throw 'Controller failure parser missing'}
+    . ([scriptblock]::Create($parser.Extent.Text))
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/1 $nonce Blocked SharedLogon 2147746069") $nonce $false
+    Assert-True ($failure.Reason -ceq 'NativeProbeBlocked' -and $failure.Stage -ceq 'SharedLogon' -and $failure.HResult -ceq '0x80040115' -and $failure.Correlated) 'controller correlated MAPI HRESULT'
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/1 $nonce Blocked ProcessIdentity 2147942405") $nonce $false
+    Assert-True ($failure.Stage -ceq 'ProcessIdentity' -and $failure.HResult -ceq '0x80070005' -and $failure.Correlated) 'controller correlated identity refusal'
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 'OPA-FAST1/1 - Blocked Protocol 2147942487' $nonce $false
+    Assert-True ($failure.Stage -ceq 'Protocol' -and $failure.HResult -ceq '0x80070057' -and -not $failure.Correlated) 'controller uncorrelated early protocol failure'
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/1 $('f'*32) Blocked SharedLogon 2147746069") $nonce $false
+    Assert-True ($failure.Reason -ceq 'InvalidHelperFailureResponse' -and $null -eq $failure.Stage -and $null -eq $failure.HResult) 'controller wrong nonce discarded'
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 'OPA-FAST1/1 - Blocked SharedLogon 2147746069' $nonce $false
+    Assert-True ($failure.Reason -ceq 'InvalidHelperFailureResponse' -and $null -eq $failure.Stage) 'controller uncorrelated late failure discarded'
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/1 $nonce Blocked ArbitraryText 2147746069") $nonce $false
+    Assert-True ($failure.Reason -ceq 'InvalidHelperFailureResponse' -and $null -eq $failure.Stage) 'controller unknown stage discarded'
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/1 $nonce Blocked SharedLogon 4294967296") $nonce $false
+    Assert-True ($failure.Reason -ceq 'InvalidHelperFailureResponse' -and $null -eq $failure.HResult) 'controller uint32 overflow discarded'
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/1 $nonce Blocked SharedLogon 2147746069") $nonce $true
+    Assert-True ($failure.Reason -ceq 'InvalidHelperOutput' -and $null -eq $failure.Stage) 'controller stderr discarded'
+    $failure=ConvertFrom-OPAFast1NativeFailure (-1073741819) '' $nonce $false
+    Assert-True ($failure.Reason -ceq 'NativeExitWithoutProtocol' -and $null -eq $failure.HResult) 'controller native crash no fabricated HRESULT'
+    $failure=ConvertFrom-OPAFast1NativeFailure 3 'OPA-FAST1/1 - Blocked Unexpected 0' $nonce $false
+    Assert-True ($failure.Stage -ceq 'Unexpected' -and $null -eq $failure.HResult -and -not $failure.Correlated) 'controller unexpected no fabricated HRESULT'
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 ('x'*257) $nonce $false
+    Assert-True ($failure.Reason -ceq 'InvalidHelperOutput' -and $null -eq $failure.Stage) 'controller oversized failure discarded'
     Write-Host "FAST1 PASS: $passed synthetic checks; no live Outlook/MAPI logon or Move"
 }finally{Remove-Item -LiteralPath $root -Recurse -Force}
