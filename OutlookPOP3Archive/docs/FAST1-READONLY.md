@@ -1,0 +1,45 @@
+# FAST1 — read-only native discovery (09.12.2026)
+
+Development only. Parent FAST0 97aed226f74faff7cbe94493b824a4f2d22cd840. Safe baseline f2236661ac7d08698e5cefe0c15b3a7cbddeeb46, CI 48073194438 PASS 5121/168. No changes to original Safe PowerShell, tests, deployment, or publishing workflow. No FAST writer, no message bodies/attachments read, no PST or history modifications by application code; provider may perform its own internal bookkeeping. No production permit. Do not run on RDS or a production PST.
+
+## Components
+
+- Fast/Native/Fast1Probe.cpp: one-shot MSVC x86/x64 C++ helper, Microsoft MAPIStubLibrary pinned to 6be25b93855b947b4799b22323e8d50162d07560. Bounded ASCII stdin pipe protocol OPA-FAST1/1, nonce and exact existing Outlook process PID + creation FILETIME, opaque StoreID and RootEntryID in hex. Native checks same nonzero session, SID, process image, architecture and creation time before MAPI, and again after hierarchy. MAPILogonEx with no credentials, UI, default-profile or NEW_SESSION request; MAPI_NO_MAIL and TIMEOUT_SHORT. No explicit shared Logoff. Reads store table PR_ENTRYID, uses CompareEntryIDs to require exactly one OOM-authorized store, opens with MDB_NO_DIALOG/MDB_NO_MAIL and no MDB_WRITE, matches PR_IPM_SUBTREE_ENTRYID against OOM root via store CompareEntryIDs, opens only matched root with no modify flag and enumerates hierarchy IDs; counts only, no names/IDs emitted. Limits 4096 stores, 100000 hierarchy rows, max 4096 bytes per request identity.
+- Fast/Invoke-OPAFastDiscovery.ps1: explicit local test PST, exact classic Outlook profile and one POP3 delivery store, attach-only ROT, existing interactive STA session, before/after identity. Requires SHA256 of trusted helper binary; inherited redirected pipes without identifiers on command line. Validates nonce/version/exit code, bounded process wait; only the read-only helper may be terminated on timeout, never Outlook. No automatic fallback or retry.
+- Fast/Test-OPAFastHistory.ps1: explicit offline copy of transaction directory (not original path); validates flat files and SHA256 snapshots before/after, strict UTF-8 JSONL tails, index shape and legacy enrichment, checkpoint/index count, disposition-ledger schema/source/store, pending and missing index. Counts only, no IDs exposed; excludes all Deferred including retryable at structural level. No Safe helper calls that create directories or proof memo caches.
+- Fast/Tests/Test-Fast1.ps1: executable synthetic tests with private temporary fixtures, native protocol and refusal before MAPI; no real Outlook in CI. Test fixtures with dummy operation records intentionally demonstrate that shape is NOT proof.
+
+## Limitations and gate
+
+History status ReadOnlyCompatible is reserved for an empty known offline history with no archive parts; completed nonempty history is NeedsProofReview even if structural checks pass. Full Safe semantic/operation chain and Held/Deferred proof replay NOT implemented; no usable migration/exclusion manifest emitted; old or unknown schema/unknown Fast.pending rejected or review-required. Snapshot hashes cover flat files, not unknown subdirectories, which force review; do not copy live, locked or actively changing histories. The supplied ExistingArchiveParts is operator inventory, not discovered by this offline tool. File limit 256 MiB each; unsupported larger/legacy evidence is a blocker, not permission to skip. No active-writer certification, no mode interlock, no migration. Existing Safe ignores Fast pending; FAST2 blocked outside isolated test scope.
+
+MAPILogonEx shared-session semantics do not certify that Outlook and native helper use the identical MAPI session or that every provider honors no-UI/no-mail behavior. Exact OOM profile/store/root observations and CompareEntryIDs are necessary but not sufficient; some PST providers may report a different IPM subtree/root or refuse CONVENIENT_DEPTH; no fallback. Native hierarchy count includes system folders and is not selection/cutoff/rank parity. No message iteration, no selected list, no delivery-date/route parity. Provider behavior and real x86/x64 Outlook compatibility remain untested; SharedSessionIdentityProven=False and SelectionParityProven=False always. No performance claims. Microsoft references: https://learn.microsoft.com/en-us/office/client-developer/outlook/mapi/mapilogonex ; https://learn.microsoft.com/en-us/office/client-developer/outlook/mapi/imapisession-openmsgstore ; https://github.com/microsoft/MAPIStubLibrary .
+
+## Local run after actual green FAST1 CI
+
+Use the x86 binary for 32-bit Outlook even on 64-bit Windows, x64 for 64-bit Outlook. Verify the artifact's SHA256 sidecar and source commit. Extract only to a trusted local directory. Run non-elevated Windows PowerShell 5.1 STA in the already running classic Outlook test user's session; stop if a prompt appears, do not change protection. Example (fictional paths; do not use production):
+
+~~~powershell
+.\Invoke-OPAFastDiscovery.ps1 `
+    -SourcePst 'C:\Test\mail.pst' -ProfileName 'Outlook' `
+    -HelperPath 'C:\Fast1\OPAFast1Probe.exe' `
+    -HelperSha256 '<64 hex characters from CI sidecar>' -ConfirmTestDiscovery
+~~~
+
+Expected if provider supports these reads: MatchedStoreRoot, NativeBits, HierarchyRows, MoveInvocations=0, WriterPermit=False. Otherwise Blocked with safe reason/stage. Do not interpret Blocked as need to enable security bypass or restart Outlook.
+
+Offline only, using copied closed history and exact original identities (do not publish identifiers or mail contents):
+
+~~~powershell
+.\Test-OPAFastHistory.ps1 `
+    -HistoryDirectory 'C:\Test\HistoryCopy' `
+    -OriginalSourcePst 'C:\Test\mail.pst' `
+    -SourceStoreId '<exact OOM StoreID>' -ProfileName 'Outlook' `
+    -ExistingArchiveParts 2 -ConfirmOfflineCopy
+~~~
+
+Expected nonempty: NeedsProofReview, SnapshotUnchanged=True, MoveInvocations=0, FullProofValidated=False, WriterPermit=False. Stop for Blocked/Inconclusive/NeedsSafeRecovery; do not edit the original. Fixture acceptance is not real proof validation.
+
+## CI and next action
+
+Separate .github/workflows/outlookpop3archive-fast.yml, Windows matrix Win32/x64, pin external dependency, BOM/AST, executable synthetic checks and ZIP-free artifact of helper/script/notes plus SHA256, no release and no Safe workflow changes. Actual CI pending at this checkpoint; inspect run and jobs before claiming PASS. Next: fix actual build/test failures; after green verify native discovery on designated local test PST only; compare folder identities/selection and complete read-only history proof replay before any shared-mode integration. FAST2 requires operator acceptance of Fast reduced guarantees and isolated test area with backup and no legacy Safe writer; design durable claim/recovery boundary before any real Move. No changes to RDS, GPO or working PST.
