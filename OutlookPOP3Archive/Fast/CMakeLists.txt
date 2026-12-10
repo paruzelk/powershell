@@ -7,11 +7,10 @@ set(MAPI_STUB_ROOT "" CACHE PATH "Pinned Microsoft MAPIStubLibrary checkout")
 if(NOT EXISTS "${MAPI_STUB_ROOT}/include/MAPIX.h")
   message(FATAL_ERROR "MAPIStubLibrary headers required")
 endif()
-add_executable(OPAFast1Probe Native/Fast1Probe.cpp
-  "${MAPI_STUB_ROOT}/library/mapiStubLibrary.cpp"
-  "${MAPI_STUB_ROOT}/library/stubutils.cpp")
+# Use pinned MAPI headers only; resolve public functions from system MAPI32 at runtime.
+add_executable(OPAFast1Probe Native/Fast1Probe.cpp)
 target_include_directories(OPAFast1Probe PRIVATE "${MAPI_STUB_ROOT}/include")
 target_compile_features(OPAFast1Probe PRIVATE cxx_std_17)
 target_compile_definitions(OPAFast1Probe PRIVATE UNICODE _UNICODE)
 target_compile_options(OPAFast1Probe PRIVATE /utf-8 /EHsc)
-target_link_libraries(OPAFast1Probe PRIVATE msi ole32 oleaut32 advapi32 version shlwapi)
+target_link_libraries(OPAFast1Probe PRIVATE advapi32)
