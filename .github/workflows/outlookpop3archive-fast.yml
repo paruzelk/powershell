@@ -12,7 +12,7 @@ permissions:
   contents: read
 env:
   # Update this single build label for every new Fast build; do not append the commit SHA to artifact names.
-  OPA_FAST_BUILD: FAST1f
+  OPA_FAST_BUILD: FAST1f1
 jobs:
   fast1:
     name: FAST1 ${{ matrix.arch }} build and synthetic checks

@@ -242,5 +242,25 @@ try{
     [void][IO.Directory]::CreateDirectory((Join-Path $d 'FastHistory'))
     $r=& $probe -HistoryDirectory $d @opts -CompareCandidates -SafeCandidates $candidates -NativeCandidates $candidates
     Assert-True ($r.Status -ceq 'Blocked' -and $r.HistoryProjectionStatus -ceq 'NotEvaluated') 'history unknown Fast owner blocked'
+    foreach($name in @('Test-Fast1OleDateProjection','Resolve-Fast1DatePrecision')){
+        $fn=$pa.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
+        . ([scriptblock]::Create($fn.Extent.Text))
+    }
+    $date=[datetime]'2020-01-01T00:00:00'
+    Assert-True (Test-Fast1OleDateProjection -NativeDate $date.AddTicks(1234) -SafeDate $date) 'exact OLE DATE submillisecond projection'
+    Assert-True (-not (Test-Fast1OleDateProjection -NativeDate $date.AddMilliseconds(1) -SafeDate $date)) 'whole millisecond discrepancy not ignored'
+    Assert-True (-not (Test-Fast1OleDateProjection -NativeDate $date.AddHours(1) -SafeDate $date)) 'hour discrepancy not ignored'
+    Assert-True (-not (Test-Fast1OleDateProjection -NativeDate $date.AddTicks(1234) -SafeDate $date.AddTicks(5))) 'arbitrary submillisecond tolerance forbidden'
+    $s=[pscustomobject]@{EntryID='AA';FolderId='BB';ArchiveDate=$date;Route='2020/Q1'}
+    $n=[pscustomobject]@{EntryID='AA';FolderId='BB';ArchiveDate=$date.AddTicks(1234);Route='2020/Q1'}
+    $fixture=[pscustomobject]@{Snapshot=[pscustomobject]@{Folders=@([pscustomobject]@{Id='BB'})}}
+    $precision=Resolve-Fast1DatePrecision -Safe @($s) -Native @($n) -Snapshot $fixture -Cutoff $date.AddYears(1) -ReadLiveDate {param($id,$meta) [pscustomobject]@{IsMail=$true;Date=$date}}
+    Assert-True ($precision.NativeUnadjustedDateMismatch -eq 1 -and $precision.DatePrecisionReconciled -eq 1 -and $precision.DateDeltaMaxTicks -eq 1234 -and $n.ArchiveDate.Ticks -eq $date.Ticks) 'precision reconciliation requires exact live date'
+    $n.ArchiveDate=$date.AddTicks(1234)
+    $precision=Resolve-Fast1DatePrecision -Safe @($s) -Native @($n) -Snapshot $fixture -Cutoff $date.AddYears(1) -ReadLiveDate {throw 'fixture'}
+    Assert-True ($precision.DatePrecisionReconciled -eq 0 -and $precision.DatePrecisionReadFailed -eq 1 -and $precision.UnresolvedDateDeltaMaxTicks -eq 1234 -and $n.ArchiveDate.Ticks -ne $date.Ticks) 'precision read failure preserves mismatch'
+    $n.ArchiveDate=$date.AddTicks(1234);$n.Route='2020/Q2'
+    $precision=Resolve-Fast1DatePrecision -Safe @($s) -Native @($n) -Snapshot $fixture -Cutoff $date.AddYears(1) -ReadLiveDate {throw 'fixture'}
+    Assert-True ($precision.DatePrecisionReconciled -eq 0 -and $precision.DatePrecisionReadFailed -eq 0) 'different route never reconciled'
     Write-Host "FAST1 PASS: $passed synthetic checks; no live Outlook/MAPI logon or Move"
 }finally{Remove-Item -LiteralPath $root -Recurse -Force}

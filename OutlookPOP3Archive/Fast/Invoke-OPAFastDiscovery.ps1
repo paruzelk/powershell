@@ -171,7 +171,7 @@ if($CompareSelection){
     $result | Add-Member NoteProperty SafeFirstScanMs $safeMs
     $result | Add-Member NoteProperty NativeProcessMs $nativeMs
     if($null -ne $parityResult){
-        foreach($key in @('SafeFolders','SafeRows','NativeRows','SafeCandidates','NativeCandidates','SafeOnly','NativeOnly','DateMismatch','RouteMismatch','RankMismatch','ExceptionalNativeRows','FolderCountMismatch','SafeStable','RawSelectionParityProven')){
+        foreach($key in @('SafeFolders','SafeRows','NativeRows','SafeCandidates','NativeCandidates','SafeOnly','NativeOnly','DateMismatch','RouteMismatch','RankMismatch','ExceptionalNativeRows','FolderCountMismatch','SafeStable','RawSelectionParityProven','NativeUnadjustedDateMismatch','DatePrecisionReconciled','DatePrecisionReadFailed','DateDeltaMaxTicks','DateDeltaSubMillisecond','DateDeltaSubSecond','UnresolvedDateDeltaMaxTicks')){
             $result | Add-Member NoteProperty $key $parityResult.$key
         }
     }
