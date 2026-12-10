@@ -8,6 +8,7 @@ function Check([bool]$Ok,[string]$Name){if(-not $Ok){throw "FAIL $Name"};Write-H
 function Reject([scriptblock]$Action,[string]$Name){$failed=$false;try{[void](& $Action)}catch{$failed=$true};Check $failed $Name}
 $base=Join-Path $env:TEMP ('OPA-Fast3a-Test-'+[guid]::NewGuid().ToString('N'));[void][IO.Directory]::CreateDirectory($base)
 $root=Join-Path $base ('OPA-FAST2C-'+('b'*32));[void][IO.Directory]::CreateDirectory($root)
+$root=Get-Fast2cLocalPath $root $true
 try{
     foreach($name in @('Fast3aRecovery.ps1','Invoke-OPAFast3aRecovery.ps1','Tests/Test-Fast3a.ps1')){
         $path=Join-Path (Split-Path $PSScriptRoot -Parent) $name;$b=[IO.File]::ReadAllBytes($path);$tok=$null;$err=$null
@@ -33,6 +34,14 @@ try{
     [IO.File]::WriteAllBytes((Join-Path $root 'Fast2c-source.backup.pst'),[byte[]]@(49,50,51,52,53))
     Check ((Get-Item -LiteralPath (Join-Path $root 'Fast2c-source.backup.pst')).Length -eq 5) 'fixture backup exact byte length'
     [IO.File]::WriteAllBytes((Join-Path $root 'Fast2c.pilot.lease'),[byte[]]@())
+    # The evidence path must resolve to this exact existing directory and
+    # fixed filename, including when the source/destination are not attached.
+    Assert-Fast3aRecordedPath (Join-Path $root 'Fast2c-source.pst') $root 'Fast2c-source.pst'
+    Check $true 'canonical owner path accepted without opening PST'
+    Assert-Fast3aRecordedPath ([IO.Path]::Combine($root,'.','Fast2c-source.pst')) $root 'Fast2c-source.pst'
+    Check $true 'equivalent normalized owner parent accepted'
+    Reject {Assert-Fast3aRecordedPath (Join-Path $base 'Fast2c-source.pst') $root 'Fast2c-source.pst'} 'different owner parent rejected'
+    Reject {Assert-Fast3aRecordedPath (Join-Path $root 'Fast2c-destination.pst') $root 'Fast2c-source.pst'} 'different owner filename rejected'
     $snapshot=Read-Fast3aSnapshot $root
     try{
         $state=Get-Fast3aJournalState $snapshot.Records $root

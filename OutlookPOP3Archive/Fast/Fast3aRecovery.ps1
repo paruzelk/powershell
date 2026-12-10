@@ -90,6 +90,13 @@ function Assert-Fast3aObservation {
     }
     if($mc -ne $m -or $nc -ne $n -or $uc -ne $u){throw 'RecoveryObservationCount'}
 }
+function Assert-Fast3aRecordedPath {
+    param($Value,[string]$Root,[string]$ExpectedName)
+    if($Value -isnot [string] -or $Value -notmatch '^[A-Za-z]:\\' -or [IO.Path]::GetFileName($Value) -ine $ExpectedName){throw 'RecoveryOwnerPath'}
+    $recordedParent=Get-Fast2cLocalPath ([IO.Path]::GetDirectoryName($Value)) $true
+    $expectedParent=Get-Fast2cLocalPath $Root $true
+    if($recordedParent -ine $expectedParent){throw 'RecoveryOwnerPath'}
+}
 function Get-Fast3aJournalState {
     param([hashtable]$Records,[string]$Root)
     if(-not $Records.ContainsKey('backup')){throw 'RecoveryBackupManifestMissing'}
@@ -103,9 +110,13 @@ function Get-Fast3aJournalState {
         return $state
     }
     $owner=$Records['owner'];$state.Owner=$owner
-    if($owner.Schema -cne 'OPA.Fast2c.Owner.1' -or $owner.Nonce -cnotmatch '^[a-f0-9]{32}$' -or $owner.Profile -cne 'OPA-FAST2C' -or
-       $owner.SourcePst -ine (Join-Path $Root 'Fast2c-source.pst') -or $owner.DestinationPst -ine (Join-Path $Root 'Fast2c-destination.pst') -or
-       $owner.BackupSha256 -ine $backup.OriginalSha256 -or $owner.ReducedVerificationAccepted -isnot [bool] -or -not $owner.ReducedVerificationAccepted){throw 'RecoveryOwnerScope'}
+    if($owner.Schema -cne 'OPA.Fast2c.Owner.1'){throw 'RecoveryOwnerSchema'}
+    if($owner.Nonce -isnot [string] -or $owner.Nonce -cnotmatch '^[a-f0-9]{32}$'){throw 'RecoveryOwnerNonce'}
+    if($owner.Profile -cne 'OPA-FAST2C'){throw 'RecoveryOwnerProfile'}
+    Assert-Fast3aRecordedPath $owner.SourcePst $Root 'Fast2c-source.pst'
+    Assert-Fast3aRecordedPath $owner.DestinationPst $Root 'Fast2c-destination.pst'
+    if($owner.BackupSha256 -ine $backup.OriginalSha256){throw 'RecoveryOwnerBackupHash'}
+    if($owner.ReducedVerificationAccepted -isnot [bool] -or -not $owner.ReducedVerificationAccepted){throw 'RecoveryOwnerConsent'}
     Assert-Fast3aContext $owner.Context
     if(-not $hasIntent){
         if($hasReturn -or $hasOutcome){throw 'RecoveryMissingIntent'}
