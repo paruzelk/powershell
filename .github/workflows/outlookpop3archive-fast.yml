@@ -1,4 +1,4 @@
-name: OutlookPOP3Archive FAST3b isolated continuation Windows
+name: OutlookPOP3Archive FAST4 skip and defer Windows
 on:
   push:
     branches: [feature/outlookpop3archive-2.6.5-fast]
@@ -12,10 +12,10 @@ permissions:
   contents: read
 env:
   # Update this single build label for every new Fast build; do not append the commit SHA to artifact names.
-  OPA_FAST_BUILD: FAST3b
+  OPA_FAST_BUILD: FAST4
 jobs:
   fast1:
-    name: FAST3b ${{ matrix.arch }} build and synthetic checks
+    name: FAST4 ${{ matrix.arch }} build and synthetic checks
     runs-on: windows-2022
     timeout-minutes: 20
     strategy:
@@ -73,16 +73,17 @@ jobs:
           & ./OutlookPOP3Archive/Fast/Tests/Test-Fast2c.ps1 -PilotHelper (Resolve-Path '_fastbuild/Release/OPAFast2cPilot.exe').Path
           & ./OutlookPOP3Archive/Fast/Tests/Test-Fast3a.ps1 -ObserverHelper (Resolve-Path '_fastbuild/Release/OPAFast3aObserver.exe').Path
           & ./OutlookPOP3Archive/Fast/Tests/Test-Fast3b.ps1 -WriterHelper (Resolve-Path '_fastbuild/Release/OPAFast3bWriter.exe').Path
+          & ./OutlookPOP3Archive/Fast/Tests/Test-Fast4.ps1 -WriterHelper (Resolve-Path '_fastbuild/Release/OPAFast4Writer.exe').Path -ObserverHelper (Resolve-Path '_fastbuild/Release/OPAFast4Observer.exe').Path
       - name: Stage isolated diagnostic artifact and hashes
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
           New-Item -ItemType Directory -Path _fastartifact | Out-Null
-          Copy-Item _fastbuild/Release/OPAFast1Probe.exe,_fastbuild/Release/OPAFast2cPilot.exe,_fastbuild/Release/OPAFast3aObserver.exe,_fastbuild/Release/OPAFast3bWriter.exe _fastartifact/
-          Copy-Item OutlookPOP3Archive/Fast/Invoke-OPAFastDiscovery.ps1,OutlookPOP3Archive/Fast/Test-OPAFastHistory.ps1,OutlookPOP3Archive/Fast/Fast1Parity.ps1,OutlookPOP3Archive/Fast/Fast1HistoryProjection.ps1,OutlookPOP3Archive/Fast/Fast1SafeHistoryPolicy.ps1,OutlookPOP3Archive/Fast/Fast1CandidateComparison.ps1,OutlookPOP3Archive/Fast/Fast1OriginalProofReaders.ps1,OutlookPOP3Archive/Fast/Fast1ProofReplay.ps1,OutlookPOP3Archive/Fast/Fast2aSynthetic.ps1,OutlookPOP3Archive/Fast/Test-OPAFast2aSynthetic.ps1,OutlookPOP3Archive/Fast/Fast2bPair.ps1,OutlookPOP3Archive/Fast/Fast2cCommon.ps1,OutlookPOP3Archive/Fast/Prepare-OPAFast2cPilot.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast2cPilot.ps1,OutlookPOP3Archive/Fast/Fast3aRecovery.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast3aRecovery.ps1,OutlookPOP3Archive/Fast/Fast3bLedger.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast3bContinuation.ps1 _fastartifact/
+          Copy-Item _fastbuild/Release/OPAFast1Probe.exe,_fastbuild/Release/OPAFast2cPilot.exe,_fastbuild/Release/OPAFast3aObserver.exe,_fastbuild/Release/OPAFast3bWriter.exe,_fastbuild/Release/OPAFast4Writer.exe,_fastbuild/Release/OPAFast4Observer.exe _fastartifact/
+          Copy-Item OutlookPOP3Archive/Fast/Invoke-OPAFastDiscovery.ps1,OutlookPOP3Archive/Fast/Test-OPAFastHistory.ps1,OutlookPOP3Archive/Fast/Fast1Parity.ps1,OutlookPOP3Archive/Fast/Fast1HistoryProjection.ps1,OutlookPOP3Archive/Fast/Fast1SafeHistoryPolicy.ps1,OutlookPOP3Archive/Fast/Fast1CandidateComparison.ps1,OutlookPOP3Archive/Fast/Fast1OriginalProofReaders.ps1,OutlookPOP3Archive/Fast/Fast1ProofReplay.ps1,OutlookPOP3Archive/Fast/Fast2aSynthetic.ps1,OutlookPOP3Archive/Fast/Test-OPAFast2aSynthetic.ps1,OutlookPOP3Archive/Fast/Fast2bPair.ps1,OutlookPOP3Archive/Fast/Fast2cCommon.ps1,OutlookPOP3Archive/Fast/Prepare-OPAFast2cPilot.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast2cPilot.ps1,OutlookPOP3Archive/Fast/Fast3aRecovery.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast3aRecovery.ps1,OutlookPOP3Archive/Fast/Fast3bLedger.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast3bContinuation.ps1,OutlookPOP3Archive/Fast/Fast4Policy.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast4Continuation.ps1 _fastartifact/
           New-Item -ItemType Directory -Path _fastartifact/SafeReference | Out-Null
           foreach($file in @('SystemFolders.ps1','ArchivePlanner.ps1','ArchiveSelector.ps1','ArchiveGrouping.ps1')){Copy-Item (Join-Path 'OutlookPOP3Archive/Core/Archive' $file) _fastartifact/SafeReference/}
-          Copy-Item OutlookPOP3Archive/docs/FAST1-READONLY.md,OutlookPOP3Archive/docs/FAST2a-SYNTHETIC.md,OutlookPOP3Archive/docs/FAST2b-READONLY.md,OutlookPOP3Archive/docs/FAST2c-PILOT.md,OutlookPOP3Archive/docs/FAST3a-RECOVERY.md,OutlookPOP3Archive/docs/FAST3b-CONTINUATION.md _fastartifact/
+          Copy-Item OutlookPOP3Archive/docs/FAST1-READONLY.md,OutlookPOP3Archive/docs/FAST2a-SYNTHETIC.md,OutlookPOP3Archive/docs/FAST2b-READONLY.md,OutlookPOP3Archive/docs/FAST2c-PILOT.md,OutlookPOP3Archive/docs/FAST3a-RECOVERY.md,OutlookPOP3Archive/docs/FAST3b-CONTINUATION.md,OutlookPOP3Archive/docs/FAST4-SKIP-DEFER.md _fastartifact/
           Get-ChildItem _mapistub -File -Filter 'LICENSE*' | Copy-Item -Destination _fastartifact/
           if($env:OPA_FAST_BUILD -cnotmatch '^FAST[A-Za-z0-9-]+$'){throw 'Invalid Fast build label'}
           $info=[ordered]@{Schema='OPA.Fast1.Build.1';Build=$env:OPA_FAST_BUILD;SourceCommit=$env:GITHUB_SHA;ArtifactArchitecture='${{ matrix.artifact_arch }}';SafeBaseline='f2236661ac7d08698e5cefe0c15b3a7cbddeeb46';MAPIStubCommit='6be25b93855b947b4799b22323e8d50162d07560';NativeBits=${{ matrix.bits }};WriterPermit=$false;ProductionReady=$false;LiveOutlookTested=$false}

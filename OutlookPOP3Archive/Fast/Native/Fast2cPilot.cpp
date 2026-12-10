@@ -8,10 +8,11 @@ struct PilotTable {
     std::set<FolderId> ids;
     std::map<FolderId,std::vector<FolderId>> keys;
     std::vector<PilotItem> eligible;
-    ULONG rows=0;
+    ULONG rows=0,missingKeys=0,unsupported=0,missingDates=0;
 };
-struct PilotRequest {Request pair;uint64_t lower,upper;ULONG limit;std::vector<PilotItem> items;};
-PilotRequest parsePilot(std::istream& in,bool planned){
+struct Fast4Prior {PilotItem item;bool retry;};
+struct PilotRequest {Request pair;uint64_t lower,upper;ULONG limit;std::vector<PilotItem> items;std::vector<Fast4Prior> prior;};
+PilotRequest parsePilot(std::istream& in,bool planned,bool filtered=false){
     if(in.peek()==0xef){if(in.get()!=0xef||in.get()!=0xbb||in.get()!=0xbf)throw Failure{"PilotProtocol",E_INVALIDARG};}
     if(line(in,32)!="OPA-FAST2C/1")throw Failure{"PilotProtocol",E_INVALIDARG};
     std::ostringstream base;base<<"OPA-FAST1/3\n";
@@ -30,10 +31,23 @@ PilotRequest parsePilot(std::istream& in,bool planned){
             items.push_back({std::move(id),std::move(key),date});
         }
     }
+    std::vector<Fast4Prior> prior;
+#ifdef OPA_FAST4
+    if(filtered){
+        const auto count=number(line(in,6));if(count>10010)throw Failure{"Fast4PriorLimit",E_INVALIDARG};
+        size_t bytes=0;std::set<FolderId> priorIds,priorKeys;
+        for(uint64_t i=0;i<count;++i){
+            auto id=hex(line(in,8192)),key=hex(line(in,8192));auto date=number(line(in,20));auto retry=line(in,1);
+            bytes+=id.size()+key.size();
+            if(bytes>64*1024*1024||!priorIds.insert(id).second||!priorKeys.insert(key).second||date<lower||date>=upper||(retry!="0"&&retry!="1"))throw Failure{"Fast4PriorInvalid",E_INVALIDARG};
+            prior.push_back({{std::move(id),std::move(key),date},retry=="1"});
+        }
+    }
+#endif
     if(in.peek()!=std::char_traits<char>::eof())throw Failure{"TrailingInput",E_INVALIDARG};
-    return {std::move(r),lower,upper,static_cast<ULONG>(limit),std::move(items)};
+    return {std::move(r),lower,upper,static_cast<ULONG>(limit),std::move(items),std::move(prior)};
 }
-PilotTable scanPilot(SystemMapi& api,IMAPIFolder* folder,uint64_t lower,uint64_t upper){
+PilotTable scanPilot(SystemMapi& api,IMAPIFolder* folder,uint64_t lower,uint64_t upper,bool source=false){
     LPMAPITABLE raw=nullptr;auto hr=folder->GetContentsTable(0,&raw);
     Ptr<IMAPITable> table(raw);check(hr,"PilotContents");if(!table)throw Failure{"PilotContents",E_FAIL};
     SizedSPropTagArray(4,cols)={4,{PR_ENTRYID,PR_SEARCH_KEY,PR_MESSAGE_CLASS_A,PR_MESSAGE_DELIVERY_TIME}};
@@ -50,10 +64,17 @@ PilotTable scanPilot(SystemMapi& api,IMAPIFolder* folder,uint64_t lower,uint64_t
             auto id=binaryId(row.lpProps[0],PR_ENTRYID,"PilotEntry");
             auto key=optionalPairKey(row.lpProps[1],PR_SEARCH_KEY);
             bytes+=id.size()+key.size();if(bytes>64*1024*1024||!result.ids.insert(id).second||++result.rows>before)throw Failure{"PilotLimit",E_FAIL};
-            if(key.empty())throw Failure{"PilotMissingSearchKey",E_FAIL};
+            if(key.empty()){
+#ifdef OPA_FAST4
+                // Keep original EntryID in the inventory even if SearchKey is absent.
+                if(source){++result.missingKeys;continue;}
+#endif
+                throw Failure{"PilotMissingSearchKey",E_FAIL};
+            }
             result.keys[key].push_back(id);
             const auto& cls=row.lpProps[2];const auto& date=row.lpProps[3];
-            if(cls.ulPropTag!=PR_MESSAGE_CLASS_A||!cls.Value.lpszA||std::string(cls.Value.lpszA)!="IPM.Note"||date.ulPropTag!=PR_MESSAGE_DELIVERY_TIME)continue;
+            if(cls.ulPropTag!=PR_MESSAGE_CLASS_A||!cls.Value.lpszA||std::string(cls.Value.lpszA)!="IPM.Note"){++result.unsupported;continue;}
+            if(date.ulPropTag!=PR_MESSAGE_DELIVERY_TIME){++result.missingDates;continue;}
             uint64_t ticks=(uint64_t(date.Value.ft.dwHighDateTime)<<32)|date.Value.ft.dwLowDateTime;
             if(ticks>=lower&&ticks<upper)result.eligible.push_back({std::move(id),std::move(key),ticks});
         }
@@ -75,6 +96,38 @@ std::vector<PilotItem> selectPilot(const PilotTable& s,const PilotTable& d,ULONG
     for(const auto& row:sorted){if(uniqueSource(s,row)&&d.keys.count(row.key)==0){out.push_back(row);if(out.size()==limit)break;}}
     return out;
 }
+#ifdef OPA_FAST4
+struct Fast4Selection {std::vector<PilotItem> items;ULONG duplicate=0,collision=0,history=0,ready=0;};
+Fast4Selection selectFast4(const PilotTable& s,const PilotTable& d,const std::vector<Fast4Prior>& prior,ULONG limit){
+    std::map<FolderId,const Fast4Prior*> byId,byKey;
+    for(const auto& p:prior){byId.emplace(p.item.id,&p);byKey.emplace(p.item.key,&p);}
+    auto sorted=s.eligible;
+    std::sort(sorted.begin(),sorted.end(),[](const PilotItem& a,const PilotItem& b){return a.date!=b.date?a.date<b.date:a.id<b.id;});
+    Fast4Selection out;
+    for(const auto& row:sorted){
+        if(!uniqueSource(s,row)){++out.duplicate;continue;}
+        if(d.keys.count(row.key)){++out.collision;continue;}
+        const auto id=byId.find(row.id),key=byKey.find(row.key);
+        if(id!=byId.end()||key!=byKey.end()){
+            if(id==byId.end()||key==byKey.end()||id->second!=key->second||!id->second->retry||id->second->item.date!=row.date){++out.history;continue;}
+        }
+        ++out.ready;
+        if(out.items.size()<limit)out.items.push_back(row);
+    }
+    return out;
+}
+void fast4SelfTest(){
+    PilotTable s,d;PilotItem a{{1},{11},100},b{{2},{12},110},c{{3},{13},120},e{{4},{14},130},f{{5},{15},140};
+    s.ids={{1},{2},{3},{4},{5}};s.keys[{11}]={{1}};s.keys[{12}]={{2}};s.keys[{13}]={{3}};s.keys[{14}]={{4},{9}};s.keys[{15}]={{5}};
+    s.eligible={a,b,c,e,f};d.keys[{13}]={{8}};
+    auto r=selectFast4(s,d,{{a,false},{b,true}},10);
+    if(r.items.size()!=2||r.items[0].id!=b.id||r.items[1].id!=f.id||r.history!=1||r.collision!=1||r.duplicate!=1||r.ready!=2)throw Failure{"Fast4SelfTest",E_FAIL};
+    r=selectFast4(s,d,{{a,false},{b,true}},1);
+    if(r.items.size()!=1||r.ready!=2)throw Failure{"Fast4SelfTest",E_FAIL};
+    auto changed=b;changed.date=111;r=selectFast4(s,d,{{changed,true}},10);
+    if(r.history!=1)throw Failure{"Fast4SelfTest",E_FAIL};
+}
+#endif
 void validatePilotPlan(const PilotTable& s,const PilotTable& d,const std::vector<PilotItem>& items){
 #ifndef OPA_FAST3B_WRITER
     if(d.rows!=0)throw Failure{"PilotDestinationNotEmpty",E_ACCESSDENIED};
@@ -151,8 +204,17 @@ std::string runPilot(const PilotRequest& p,const std::string& mode){
     auto source=openPairStore(api,session.get(),r.store),dest=openPairStore(api,session.get(),r.pairDestinationStore);
     auto sf=openPairFolder(api,session.get(),source.get(),r.store,r.root,r.pairSourceFolder);
     auto df=openPairFolder(api,session.get(),dest.get(),r.pairDestinationStore,r.pairDestinationRoot,r.pairDestinationFolder);
-    auto s=scanPilot(api,static_cast<IMAPIFolder*>(sf.get()),p.lower,p.upper),d=scanPilot(api,static_cast<IMAPIFolder*>(df.get()),p.lower,p.upper);
+    auto s=scanPilot(api,static_cast<IMAPIFolder*>(sf.get()),p.lower,p.upper,true),d=scanPilot(api,static_cast<IMAPIFolder*>(df.get()),p.lower,p.upper);
     verifyProcess(outlook.h,r);std::ostringstream out;
+#ifdef OPA_FAST4
+    if(mode=="--plan-filtered"){
+        auto selected=selectFast4(s,d,p.prior,p.limit);
+        out<<"Plan "<<selected.items.size()<<"\n";
+        for(const auto& item:selected.items)out<<pilotHex(item.id)<<" "<<pilotHex(item.key)<<" "<<item.date<<"\n";
+        out<<"Skips "<<s.missingKeys<<" "<<s.unsupported<<" "<<s.missingDates<<" "<<selected.duplicate<<" "<<selected.collision<<" "<<selected.history<<" "<<selected.ready<<"\n";
+        return out.str();
+    }
+#endif
     if(mode=="--plan"){
         auto selected=selectPilot(s,d,p.limit);out<<"Plan "<<selected.size()<<"\n";
         for(const auto& item:selected)out<<pilotHex(item.id)<<" "<<pilotHex(item.key)<<" "<<item.date<<"\n";
@@ -176,7 +238,7 @@ std::string runPilot(const PilotRequest& p,const std::string& mode){
         auto sw=inspectParityFolder(api,session.get(),ws.get(),static_cast<IMAPIFolder*>(wsf.get()),r.pairSourceFolder,r.store,{},true);
         auto dw=inspectParityFolder(api,session.get(),wd.get(),static_cast<IMAPIFolder*>(wdf.get()),r.pairDestinationFolder,r.pairDestinationStore,{},true);
         if(sr.key!=sw.key||dr.key!=dw.key)throw Failure{"PilotWritableIdentity",E_ACCESSDENIED};
-        validatePilotPlan(scanPilot(api,static_cast<IMAPIFolder*>(wsf.get()),p.lower,p.upper),scanPilot(api,static_cast<IMAPIFolder*>(wdf.get()),p.lower,p.upper),p.items);
+        validatePilotPlan(scanPilot(api,static_cast<IMAPIFolder*>(wsf.get()),p.lower,p.upper,true),scanPilot(api,static_cast<IMAPIFolder*>(wdf.get()),p.lower,p.upper),p.items);
         std::vector<SBinary> ids;ids.reserve(p.items.size());
         for(const auto& item:p.items){SBinary b{};b.cb=static_cast<ULONG>(item.id.size());b.lpb=const_cast<BYTE*>(item.id.data());ids.push_back(b);}
         ENTRYLIST list{};list.cValues=static_cast<ULONG>(ids.size());list.lpbin=ids.data();
@@ -219,14 +281,24 @@ int main(int argc,char** argv){
         if(argc!=2)throw Failure{"Arguments",E_INVALIDARG};
         std::string mode=argv[1];
 #endif
+#ifdef OPA_FAST4
+        if(mode=="--selftest-fast4"){fast4SelfTest();std::cout<<"OPA-FAST4 SelfTest 3\n";return 0;}
+#endif
         if(mode=="--selftest"){pilotSelfTest();std::cout<<"OPA-FAST2C/1 SelfTest 6\n";return 0;}
 #ifdef OPA_FAST3A_OBSERVER
         if(mode!="--observe"&&mode!="--validate-move")throw Failure{"Arguments",E_ACCESSDENIED};
 #else
+#ifdef OPA_FAST4
+        if(mode!="--plan-filtered"&&mode!="--validate-filtered"&&mode!="--move"&&mode!="--observe"&&mode!="--validate-move")throw Failure{"Arguments",E_INVALIDARG};
+#else
         if(mode!="--plan"&&mode!="--move"&&mode!="--observe"&&mode!="--validate-plan"&&mode!="--validate-move")throw Failure{"Arguments",E_INVALIDARG};
 #endif
+#endif
         if(_setmode(_fileno(stdin),_O_BINARY)==-1)throw Failure{"InputMode",E_FAIL};
-        auto p=parsePilot(std::cin,mode=="--move"||mode=="--observe"||mode=="--validate-move");nonce=p.pair.nonce;
+        auto p=parsePilot(std::cin,mode=="--move"||mode=="--observe"||mode=="--validate-move",mode=="--plan-filtered"||mode=="--validate-filtered");nonce=p.pair.nonce;
+#ifdef OPA_FAST4
+        if(mode=="--validate-filtered"){std::cout<<"OPA-FAST2C/1 "<<nonce<<" Prior "<<p.prior.size()<<"\n";return 0;}
+#endif
         if(mode=="--validate-plan"||mode=="--validate-move"){std::cout<<"OPA-FAST2C/1 "<<nonce<<" Valid "<<p.items.size()<<"\n";return 0;}
 #ifdef OPA_FAST3B_WRITER
         if(mode=="--move"){
