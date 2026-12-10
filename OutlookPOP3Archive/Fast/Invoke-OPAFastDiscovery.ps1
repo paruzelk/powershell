@@ -19,16 +19,16 @@ function ConvertFrom-OPAFast1NativeFailure {
         $r.Reason='InvalidHelperOutput';return $r
     }
     $line=$Output.TrimEnd([char]13,[char]10)
-    if($ExitCode -eq 3 -and $line -ceq 'OPA-FAST1/2 - Blocked Unexpected 0'){
+    if($ExitCode -eq 3 -and $line -ceq 'OPA-FAST1/3 - Blocked Unexpected 0'){
         $r.Stage='Unexpected';return $r
     }
     if($ExitCode -ne 2){$r.Reason='NativeExitWithoutProtocol';return $r}
-    if($line -cnotmatch '^OPA-FAST1/2 ([0-9a-f]{32}|-) Blocked ([A-Za-z][A-Za-z0-9]{0,31}) ([0-9]{1,10})$'){
+    if($line -cnotmatch '^OPA-FAST1/3 ([0-9a-f]{32}|-) Blocked ([A-Za-z][A-Za-z0-9]{0,31}) ([0-9]{1,10})$'){
         $r.Reason='InvalidHelperFailureResponse';return $r
     }
     $responseNonce=$Matches[1];$stage=$Matches[2];$hrText=$Matches[3]
     $early=@('Arguments','InputMode','Protocol','Version','Nonce','Number','Process','Hex','TrailingInput','ProfileEncoding')
-    $late=@('ProcessIdentity','ProcessImage','ProcessOwner','Token','ProcessSession','ProcessStartMismatch','ProcessQuery','BitnessMismatch','Initialize','LogonExport','IndependentLogon','Session','ProfileTable','ProfileColumns','ProfileRows','ProfileRow','ProfileMismatch','StoresTable','StoreColumns','StoreRows','StoreLimit','StoreRow','EntryId','CompareStore','StoreNotUnique','OpenStore','RootProperty','RootId','CompareRoot','RootMismatch','OpenRoot','RootType','Hierarchy','FolderColumns','FolderRows','FolderLimit','FolderRow')
+    $late=@('ProcessIdentity','ProcessImage','ProcessOwner','Token','ProcessSession','ProcessStartMismatch','ProcessQuery','BitnessMismatch','SystemMapiPath','SystemMapiLoad','SystemMapiExport','Initialize','LogonExport','IndependentLogon','Session','ProfileTable','ProfileColumns','ProfileRows','ProfileRow','ProfileMismatch','StoresTable','StoreColumns','StoreRows','StoreLimit','StoreRow','EntryId','CompareStore','StoreNotUnique','OpenStore','RootProperty','RootId','CompareRoot','RootMismatch','OpenRoot','RootType','Hierarchy','FolderColumns','FolderRows','FolderLimit','FolderRow')
     $correlated=$responseNonce -ceq $ExpectedNonce
     if(($responseNonce -ceq '-' -and $stage -cnotin $early) -or
        ($responseNonce -cne '-' -and (-not $correlated -or $stage -cnotin $late))){
@@ -99,7 +99,7 @@ try{
         if($digest -ine $HelperSha256){throw 'HelperHashMismatch'}
         $ctx=Get-Context
         $nonce=[guid]::NewGuid().ToString('N')
-        $request=(@('OPA-FAST1/2',$nonce,[string]$ctx.Pid,[string]$ctx.Start,$ctx.Store,$ctx.Root,$ctx.ProfileHex) -join [string][char]10)+[char]10
+        $request=(@('OPA-FAST1/3',$nonce,[string]$ctx.Pid,[string]$ctx.Start,$ctx.Store,$ctx.Root,$ctx.ProfileHex) -join [string][char]10)+[char]10
         $psi=[Diagnostics.ProcessStartInfo]::new()
         $psi.FileName=$exe;$psi.Arguments='--probe';$psi.WorkingDirectory=[IO.Path]::GetDirectoryName($exe)
         $psi.UseShellExecute=$false;$psi.CreateNoWindow=$true;$psi.RedirectStandardInput=$true;$psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true
@@ -123,7 +123,7 @@ try{
         }
         if($rawOutput.Length -gt 256 -or $errTask.Result.Length -gt 0){throw 'InvalidHelperOutput'}
         $output=$rawOutput.TrimEnd([char]13,[char]10)
-        if($output -cnotmatch ('^OPA-FAST1/2 '+$nonce+' MatchedStoreRoot (32|64) ([0-9]{1,6})$')){throw 'InvalidHelperResponse'}
+        if($output -cnotmatch ('^OPA-FAST1/3 '+$nonce+' MatchedStoreRoot (32|64) ([0-9]{1,6})$')){throw 'InvalidHelperResponse'}
         $bits=[int]$Matches[1];$folders=[int]$Matches[2];$nativeCorrelated=$true
         if($folders -gt 100000){throw 'FolderLimit'}
         $after=Get-Context
@@ -140,4 +140,4 @@ try{
         $proc.Dispose()
     }
 }
-[pscustomobject]@{Schema='OPA.Fast1.Discovery.1';Status=$status;Reason=$reason;NativeLogonMode='ExplicitNonMessagingNewSession';NativeExitCode=$nativeExit;NativeStage=$nativeStage;NativeHResult=$nativeHr;NativeResponseCorrelated=$nativeCorrelated;NativeBits=$bits;HierarchyRows=$folders;NativeProfileMatched=($status -ceq 'MatchedStoreRoot');SharedSessionIdentityProven=$false;SelectionParityProven=$false;WriterPermit=$false;MoveInvocations=0;ProductionReady=$false}
+[pscustomobject]@{Schema='OPA.Fast1.Discovery.1';Status=$status;Reason=$reason;NativeLoaderMode='SystemMapi32Only';NativeLogonMode='ExplicitNonMessagingNewSession';NativeExitCode=$nativeExit;NativeStage=$nativeStage;NativeHResult=$nativeHr;NativeResponseCorrelated=$nativeCorrelated;NativeBits=$bits;HierarchyRows=$folders;NativeProfileMatched=($status -ceq 'MatchedStoreRoot');SharedSessionIdentityProven=$false;SelectionParityProven=$false;WriterPermit=$false;MoveInvocations=0;ProductionReady=$false}
