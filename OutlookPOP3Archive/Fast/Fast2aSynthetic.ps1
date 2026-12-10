@@ -86,11 +86,11 @@ function Compare-Fast2aObservations {
             if($o.SourceReadComplete -is [bool] -and $o.SourceReadComplete -and $o.DestinationReadComplete -is [bool] -and $o.DestinationReadComplete -and
                $o.SourceStore -ceq $Group.SourceStore -and $o.SourceFolder -ceq $Group.SourceFolder -and
                $o.DestinationStore -ceq $Group.DestinationStore -and $o.DestinationFolder -ceq $Group.DestinationFolder -and $o.SourcePresent -is [bool]){
-                $matches=@($o.DestinationMatches | Where-Object {$null -ne $_})
-                if($o.SourcePresent -and $matches.Count -eq 0){$disposition='NotMovedObserved'}
-                elseif(-not $o.SourcePresent -and $matches.Count -eq 1 -and $matches[0].CorrelationId -ceq $item.CorrelationId -and
-                       [string]$matches[0].ArchiveEntryId -cmatch '^SIM-[A-Z0-9-]{1,64}$'){
-                    $archiveId=[string]$matches[0].ArchiveEntryId
+                $destinationMatches=@($o.DestinationMatches | Where-Object {$null -ne $_})
+                if($o.SourcePresent -and $destinationMatches.Count -eq 0){$disposition='NotMovedObserved'}
+                elseif(-not $o.SourcePresent -and $destinationMatches.Count -eq 1 -and $destinationMatches[0].CorrelationId -ceq $item.CorrelationId -and
+                       [string]$destinationMatches[0].ArchiveEntryId -cmatch '^SIM-[A-Z0-9-]{1,64}$'){
+                    $archiveId=[string]$destinationMatches[0].ArchiveEntryId
                     if(-not $destSeen.Add($archiveId)){throw 'DuplicateDestinationIdentity'}
                     $disposition='MovedObserved'
                 }

@@ -53,6 +53,8 @@ try{
     Reject {Start-Fast2aSyntheticGroup $d 'G0001'} 'no blind replay of claim'
     Reject {Start-Fast2aSyntheticGroup $d 'G0002'} 'unresolved group fences next group'
     $obs=@((Observation $g $g.Items[0] $false),(Observation $g $g.Items[1] $true 0))
+    $observed=Compare-Fast2aObservations $g $obs
+    Check ($observed.MovedObserved -eq 1 -and $observed.NotMovedObserved -eq 1 -and $observed.Rows[0].ArchiveEntryId -ceq $obs[0].DestinationMatches[0].ArchiveEntryId) 'regex validation preserves destination observation identity'
     [void](Complete-Fast2aSyntheticGroup $d 'G0001' 263808 $obs)
     $s=Get-Fast2aJournalState $d
     Check ($s.MovedObserved -eq 1 -and $s.NotMovedObserved -eq 1 -and $s.Unknown -eq 0 -and $s.ClosedGroups -eq 1 -and $s.NextGroup -ceq 'G0002') 'partial success readback allows next unrelated group'
