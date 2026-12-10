@@ -69,7 +69,7 @@ function Native([string]$Command,[string]$Request,[int]$Code,[string]$Pattern,[s
     }finally{if(-not $p.HasExited){$p.Kill()};$p.Dispose()}
 }
 try{
-    foreach($name in @('Test-OPAFastHistory.ps1','Invoke-OPAFastDiscovery.ps1','Fast1HistoryProjection.ps1','Fast1SafeHistoryPolicy.ps1','Fast1CandidateComparison.ps1')){
+    foreach($name in @('Test-OPAFastHistory.ps1','Invoke-OPAFastDiscovery.ps1','Fast1HistoryProjection.ps1','Fast1SafeHistoryPolicy.ps1','Fast1CandidateComparison.ps1','Fast1OriginalProofReaders.ps1','Fast1ProofReplay.ps1','Tests/Fast1gLeaseFixture.ps1')){
         $path=Join-Path (Split-Path $PSScriptRoot -Parent) $name
         $b=[IO.File]::ReadAllBytes($path);$tokens=$null;$errors=$null
         [void][Management.Automation.Language.Parser]::ParseFile($path,[ref]$tokens,[ref]$errors)
@@ -285,5 +285,50 @@ try{
     . (Join-Path $PSScriptRoot '../Fast1HistoryProjection.ps1')
     $r=Compare-Fast1HistoryProjection -SafeCandidates @($s) -NativeCandidates @((Candidate 'AA' $date.AddMilliseconds(500))) -ReferenceIndexIds @() -FastIndexIds @() -DeferredIds @() -HeldIds @() -ThreatIds @() -RetryIds @() -BatchSize 500
     Assert-True ($r.ProjectedSetsMatch -and $r.HistoryDateToleranceAccepted -eq 1 -and $r.HistoryMetadataMismatch -eq 0) 'history projection uses same one second contract'
+    # FAST1g original recorded-proof fixture: one reconciled move. No PST.
+    $d=New-Fixture 'replay'
+    $w=[ordered]@{Schema='2.6.5-ARCH2b.MailSemanticWitness.1';ItemClass=43}
+    foreach($key in @('InternetMessageIdSha256','SubjectSha256','SenderSha256','ToSha256','CcSha256','BccSha256','OrderedRecipientDigestSha256','BodySha256','HtmlBodySha256','CategoriesSha256')){$w[$key]='a'*64}
+    foreach($key in @('BodyUtf16Length','HtmlBodyUtf16Length','RecipientCount','AttachmentCount','ReceivedUtcTicks','SentUtcTicks','MailItemSizeDiagnosticBytes')){$w[$key]=0}
+    $w.UnRead=$false;$w.Attachments=@()
+    $plan=[ordered]@{EntryId='A1';SourceFolderPath='\Inbox';InternetMessageId='fixture';Subject='fixture';Sender='fixture';Size=1;ArchiveDate='2020-01-01T00:00:00'}
+    $cp=[ordered]@{TransactionId=$id;SourcePst=$src;SchemaVersion='2.5.4';Status='Completed';Verified=1;Executed=1;Planned=1;Limit=500;PlannedItems=@($plan);Skipped=0;SkippedEntryIds=@();SkippedItems=@()}
+    Write-Text (Join-Path $d ($id+'.json')) (Json $cp)
+    $steps=@(
+        [ordered]@{Step='ARCH4 Batch Started';EntryId=''},
+        [ordered]@{Step='Candidates';EntryId=''},
+        [ordered]@{Step='Move Started';EntryId='A1';SourceFolderPath='\Inbox';ArchivePst=$archive;TargetFolderPath='\Archive\2025';SourceSemanticWitness=$w;ReceivedTime='2020-01-01T00:00:00'},
+        [ordered]@{Step='ARCH4 Move Returned';EntryId='A1';SourceFolderPath='\Inbox';ArchivePst=$archive;TargetFolderPath='\Archive\2025';ArchiveEntryId='B1'},
+        [ordered]@{Step='ARCH4 Awaiting Restart';EntryId=''},
+        [ordered]@{Step='ARCH4 Batch Verified';EntryId=''}
+    )
+    Write-Text (Join-Path $d ($id+'.steps.jsonl')) ((@($steps | ForEach-Object {Json $_}) -join [string][char]10)+[char]10)
+    . (Join-Path $PSScriptRoot '../Fast1OriginalProofReaders.ps1')
+    $opLines=@(foreach($seq in 1..2){
+        $event=[ordered]@{SchemaVersion='1.0';TransactionId=$id;OperationId='A1';OperationKind='MailMove';Sequence=$seq;Phase=$(if($seq -eq 1){'Intent'}else{'Reconciled'});SourceEntryId='A1';ArchiveEntryId=$(if($seq -eq 1){''}else{'B1'});SourceStoreId='STORE1';ArchivePst=$archive;SourceFolderPath='\Inbox';TargetFolderPath='\Archive\2025'}
+        $bytes=[Text.Encoding]::UTF8.GetBytes((Json $event))
+        Json ([ordered]@{V=1;Payload=[Convert]::ToBase64String($bytes);Sha256=(Get-OPAOperationJournalSha256 -Bytes $bytes)})
+    })
+    $opFile=Join-Path $d ($id+'.arch4.operations.jsonl')
+    Write-Text $opFile (($opLines -join [string][char]10)+[char]10)
+    Index $d @((New-Row))
+    Write-Text (Join-Path $d 'DuplicateIndex.ARCH8e4b.cache.bin') 'not authoritative'
+    $r=& $probe -HistoryDirectory $d @opts -ReplayProofs
+    Assert-True ($r.ProofReplayStatus -ceq 'RecordedProofMatched' -and $r.RecordedProofReplayMatched -and $r.ReplayedVerifiedReceipts -eq 1 -and $r.ReplayedOperationEvents -eq 2 -and $r.OriginalLedgerPolicyReplayed -and $r.OriginalExclusionSetMatches -and $r.SnapshotUnchanged -and -not $r.FullProofValidated -and -not $r.WriterPermit) 'original proof readers replay reconciled fixture'
+    Assert-True ($r.UnknownEntryCategories -ceq 'DerivedIndexCache:1' -and $r.UnclassifiedEntries -eq 0) 'known cache classified without trusting it'
+    Write-Text (Join-Path $d 'unknown.dat') 'fixture'
+    $r=& $probe -HistoryDirectory $d @opts -ReplayProofs
+    Assert-True ($r.ProofReplayStatus -ceq 'MatchedWithUnclassifiedEntries' -and $r.UnclassifiedEntries -eq 1) 'unclassified evidence not silently accepted'
+    Index $d @((New-Row 'B2'))
+    $r=& $probe -HistoryDirectory $d @opts -ReplayProofs
+    Assert-True ($r.ProofReplayStatus -ceq 'NeedsReview' -and $r.ReplayFailedCheckpoints -eq 1 -and $r.ProofReplayFailures -ceq 'IndexReceipt:1') 'original replay rejects different destination identity'
+    Index $d @((New-Row))
+    $bad=ConvertFrom-Json -InputObject $opLines[0];$bad.Sha256='0'*64
+    Write-Text $opFile (((Json $bad)+[char]10+$opLines[1])+[char]10)
+    $r=& $probe -HistoryDirectory $d @opts -ReplayProofs
+    Assert-True ($r.ProofReplayStatus -ceq 'NeedsReview' -and $r.ProofReplayFailures -ceq 'OperationEnvelope:1') 'original envelope hash rejects tampered evidence'
+    . (Join-Path $PSScriptRoot 'Fast1gLeaseFixture.ps1')
+    $r=Test-Fast1gLeaseFixture -FixtureDirectory (New-Fixture 'lease')
+    Assert-True ($r.ConcurrentSafeLeaseDenied -and $r.LeaseReopenAfterRelease -and -not $r.PersistentLegacyWriterFenceProven -and -not $r.WriterPermit) 'shared lease fixture denies concurrent open not persistent fence'
     Write-Host "FAST1 PASS: $passed synthetic checks; no live Outlook/MAPI logon or Move"
 }finally{Remove-Item -LiteralPath $root -Recurse -Force}

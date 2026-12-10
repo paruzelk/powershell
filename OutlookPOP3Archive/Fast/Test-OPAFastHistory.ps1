@@ -8,6 +8,7 @@ param(
     [Parameter(Mandatory=$true)][ValidateRange(0,2147483647)][int]$ExistingArchiveParts,
     [Parameter(Mandatory=$true)][switch]$ConfirmOfflineCopy,
     [switch]$CompareCandidates,
+    [switch]$ReplayProofs,
     [AllowEmptyCollection()][object[]]$SafeCandidates=@(),
     [AllowEmptyCollection()][object[]]$NativeCandidates=@(),
     [ValidateRange(1,500)][int]$BatchSize=500
@@ -88,12 +89,14 @@ $deferred=New-Object 'System.Collections.Generic.HashSet[string]' ([StringCompar
 $threat=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 $ownIndex=0;$unknown=0;$projection=$null;$projectedRetryCount=0;$cooldownCount=0;$terminalDeferredCount=0
 $deferredRows=@{};$heldStarted=@{};$ownIndexIds=[Collections.Generic.List[string]]::new();$unknownMode=$false
+$inventoryCategories=@{};$replayResult=$null
 try{
     if(-not $ConfirmOfflineCopy -or $OriginalSourcePst -notmatch '^[A-Za-z]:\\' -or [IO.Path]::GetExtension($OriginalSourcePst) -ine '.pst' -or -not $SourceStoreId.Trim() -or -not $ProfileName.Trim()){throw 'ExplicitOfflineScopeRequired'}
     $source=[IO.Path]::GetFullPath($OriginalSourcePst)
     $dir=Assert-LocalPath $HistoryDirectory
     if($dir.TrimEnd('\') -ieq (Join-Path ([IO.Path]::GetDirectoryName($source)) 'OutlookPOP3Archive-Transactions').TrimEnd('\')){throw 'OriginalHistoryNotAllowed'}
     $before=Snapshot $dir
+    if($ReplayProofs){. (Join-Path $PSScriptRoot 'Fast1ProofReplay.ps1')}
     $safePending=$before.ContainsKey('ARCH4.pending')
     $fastPending=$before.ContainsKey('Fast.pending')
     if($safePending -and ($fastPending -or $before.ContainsKey('FastHistory'))){throw 'MultipleOrUnknownModeOwners'}
@@ -153,6 +156,10 @@ try{
             }elseif($name -cnotin @('ARCH4.lease','ARCH7d.worker.lease','DuplicateIndex.json','DuplicateIndex.jsonl')){
                 # Derived caches/other historical formats are not authoritative.
                 $unknown++
+                if($ReplayProofs){
+                    $category=Get-Fast1gEntryCategory -Name $name -Directory ($before[$name] -ceq 'Directory')
+                    if(-not $inventoryCategories.ContainsKey($category)){$inventoryCategories[$category]=0};$inventoryCategories[$category]++
+                }
             }
         }
         $dest=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
@@ -170,6 +177,9 @@ try{
         elseif($before.ContainsKey('FastHistory') -or $unknown -gt 0 -or $checkpoints.Count -gt 0 -or $index.Count -gt 0 -or $excluded.Count -gt 0 -or $ExistingArchiveParts -gt 0){$status='NeedsProofReview';$reason='StructuralScanOnly'}
         else{$status='ReadOnlyCompatible';$reason='EmptyKnownHistory'}
 
+        if($ReplayProofs -and $status -cin @('ReadOnlyCompatible','NeedsProofReview') -and -not $unknownMode){
+            $replayResult=Invoke-Fast1gReplay -Directory $dir -SourcePst $source -SourceStoreId $SourceStoreId -ProfileName $ProfileName -Checkpoints $checkpoints -Index $index -Inventory $before -StructuralExclusions @($excluded)
+        }
         if($CompareCandidates){
             if($unknownMode){throw 'UnknownFastHistory'}
             if($status -cin @('ReadOnlyCompatible','NeedsProofReview')){
@@ -222,5 +232,16 @@ if($CompareCandidates){
     if($valid){foreach($prop in $projection.PSObject.Properties){$result | Add-Member NoteProperty $prop.Name $prop.Value}}
     $result | Add-Member NoteProperty FullProofReplayPerformed $false
     $result | Add-Member NoteProperty SafeRetrySelectorReplayed $false
+}
+if($ReplayProofs){
+    $result | Add-Member NoteProperty UnknownEntryCategories (@(foreach($key in @($inventoryCategories.Keys | Sort-Object)){[string]$key+':'+$inventoryCategories[$key]}) -join ';')
+    $unclassified=0;foreach($key in @('UnclassifiedDirectory','UnclassifiedFile')){if($inventoryCategories.ContainsKey($key)){$unclassified+=$inventoryCategories[$key]}}
+    $result | Add-Member NoteProperty UnclassifiedEntries $unclassified
+    if($null -ne $replayResult){foreach($prop in $replayResult.PSObject.Properties){$result | Add-Member NoteProperty $prop.Name $prop.Value}}
+    $replayMatched=$unchanged -and $status -cin @('ReadOnlyCompatible','NeedsProofReview') -and $null -ne $replayResult -and $replayResult.RecordedProofReplayMatched
+    if($null -ne $result.PSObject.Properties['RecordedProofReplayMatched']){$result.RecordedProofReplayMatched=$replayMatched}
+    $result | Add-Member NoteProperty ProofReplayStatus $(if(-not $unchanged -or $null -eq $replayResult){'NotEvaluated'}elseif(-not $replayMatched){'NeedsReview'}elseif($unclassified -gt 0){'MatchedWithUnclassifiedEntries'}else{'RecordedProofMatched'})
+    $result | Add-Member NoteProperty LiveContentRevalidated $false
+    $result | Add-Member NoteProperty SafeRetrySelectorReplayed $false -Force
 }
 $result
