@@ -195,17 +195,17 @@ try{
     Native '--validate-parity-request' $parityReq 0 ('^OPA-FAST1/3 '+$nonce+' ValidParityRequest '+$ExpectedBits+' 2$') 'native parity folder request'
     Native '--validate-parity-request' ($parityReq.Replace('CCDD','AABB')) 2 '^OPA-FAST1/3 - Blocked FolderRequest ' 'native duplicate parity folder rejected'
     Native '--validate-parity-request' ($parityReq.Replace([string][char]10+'S'+[char]10,[string][char]10+'X'+[char]10)) 2 '^OPA-FAST1/3 - Blocked FolderRequest ' 'native invalid parity date mode'
-    $parityFile=Join-Path $PSScriptRoot '..Fast1Parity.ps1'
+    $parityFile=Join-Path $PSScriptRoot '../Fast1Parity.ps1'
     $pt=$null;$pe=$null;$pa=[Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $parityFile).Path,[ref]$pt,[ref]$pe)
     Assert-True (@($pe).Count -eq 0) 'parity PowerShell AST'
     $fn=$pa.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Compare-Fast1CandidateSets'},$true)
     . ([scriptblock]::Create($fn.Extent.Text))
-    $row=[pscustomobject]@{EntryID='AA';FolderId='BB';ArchiveDate=[datetime]'2020-01-01';Route='2020Q1'}
+    $row=[pscustomobject]@{EntryID='AA';FolderId='BB';ArchiveDate=[datetime]'2020-01-01';Route='2020/Q1'}
     $cmp=Compare-Fast1CandidateSets -Safe @($row) -Native @($row) -BatchSize 500
     Assert-True ($cmp.Equal -and $cmp.RankMismatch -eq 0) 'parity exact candidate match'
     $cmp=Compare-Fast1CandidateSets -Safe @($row) -Native @() -BatchSize 500
     Assert-True (-not $cmp.Equal -and $cmp.SafeOnly -eq 1 -and $cmp.RankMismatch -eq 1) 'parity missing candidate'
-    $other=[pscustomobject]@{EntryID='AA';FolderId='BB';ArchiveDate=[datetime]'2020-01-02';Route='2020Q2'}
+    $other=[pscustomobject]@{EntryID='AA';FolderId='BB';ArchiveDate=[datetime]'2020-01-02';Route='2020/Q2'}
     $cmp=Compare-Fast1CandidateSets -Safe @($row) -Native @($other) -BatchSize 500
     Assert-True (-not $cmp.Equal -and $cmp.DateMismatch -eq 1 -and $cmp.RouteMismatch -eq 1) 'parity date and route mismatch'
     Write-Host "FAST1 PASS: $passed synthetic checks; no live Outlook/MAPI logon or Move"

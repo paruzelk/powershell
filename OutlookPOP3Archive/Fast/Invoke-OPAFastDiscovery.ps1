@@ -159,7 +159,7 @@ try{
         $proc.Dispose()
     }
 }
-$result=[pscustomobject]@{Schema='OPA.Fast1.Discovery.1';Status=$status;Reason=$reason;NativeLoaderMode='SystemMapi32Only';NativeLogonMode='ExplicitNonMessagingNewSession';NativeExitCode=$nativeExit;NativeStage=$nativeStage;NativeHResult=$nativeHr;NativeResponseCorrelated=$nativeCorrelated;NativeBits=$bits;HierarchyRows=$folders;NativeProfileMatched=($status -ceq 'MatchedStoreRoot' -or ($CompareSelection -and $nativeCorrelated -and $null -ne $parityResult));SharedSessionIdentityProven=$false;SelectionParityProven=$false;WriterPermit=$false;MoveInvocations=0;ProductionReady=$false}
+$result=[pscustomobject]@{Schema='OPA.Fast1.Discovery.1';Status=$status;Reason=$reason;NativeLoaderMode='SystemMapi32Only';NativeLogonMode='ExplicitNonMessagingNewSession';NativeExitCode=$nativeExit;NativeStage=$nativeStage;NativeHResult=$nativeHr;NativeResponseCorrelated=$nativeCorrelated;NativeBits=$bits;HierarchyRows=$folders;NativeProfileMatched=($status -ceq 'MatchedStoreRoot' -or ($CompareSelection -and $status -cin @('RawSelectionMatched','NoRawCandidates','SelectionMismatch','Inconclusive') -and $nativeCorrelated -and $null -ne $parityResult));SharedSessionIdentityProven=$false;SelectionParityProven=$false;WriterPermit=$false;MoveInvocations=0;ProductionReady=$false}
 
 if($CompareSelection){
     $result.Schema='OPA.Fast1.Parity.1'
@@ -168,10 +168,11 @@ if($CompareSelection){
     $result | Add-Member NoteProperty SafeFirstScanMs $safeMs
     $result | Add-Member NoteProperty NativeProcessMs $nativeMs
     if($null -ne $parityResult){
-        foreach($key in @('SafeFolders','SafeRows','NativeRows','SafeCandidates','NativeCandidates','SafeOnly','NativeOnly','DateMismatch','RouteMismatch','RankMismatch','ExceptionalNativeRows','SafeStable','RawSelectionParityProven')){
+        foreach($key in @('SafeFolders','SafeRows','NativeRows','SafeCandidates','NativeCandidates','SafeOnly','NativeOnly','DateMismatch','RouteMismatch','RankMismatch','ExceptionalNativeRows','FolderCountMismatch','SafeStable','RawSelectionParityProven')){
             $result | Add-Member NoteProperty $key $parityResult.$key
         }
     }
+    if($status -cne 'RawSelectionMatched' -and $null -ne $result.PSObject.Properties['RawSelectionParityProven']){$result.RawSelectionParityProven=$false}
     $result | Add-Member NoteProperty HistoryFilteredSelectionProven $false
 }
 $result

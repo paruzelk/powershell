@@ -81,14 +81,15 @@ function Compare-Fast1Parity {param($Snapshot,[string]$Output,[string]$Nonce,[da
     if($lines.Count -lt 2 -or $lines[0] -cnotmatch ('^OPA-FAST1/3 '+$Nonce+' ParityRows (32|64) ([0-9]{1,6})$')){throw 'InvalidHelperResponse'}
     $bits=[int]$Matches[1];$hier=[int]$Matches[2]
     $first=$Snapshot.Snapshot;$native=[Collections.Generic.List[object]]::new();$seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    $index=0;$rows=0;$exceptional=0;$cursor=1
+    $index=0;$rows=0;$exceptional=0;$cursor=1;$folderCountMismatch=0
     foreach($meta in $first.Folders){
-        if($cursor -ge $lines.Count-1 -or $lines[$cursor++] -cnotmatch '^F ([0-9]{1,4}) ([0-9]{1,6})$'){throw 'InvalidParityResponse'}
-        $idx=[int]$Matches[1];$count=[int]$Matches[2]
-        if($idx -ne $index++ -or $count -gt 250000 -or $rows+$count -gt 250000){throw 'InvalidParityResponse'}
+        if($cursor -ge $lines.Count-1 -or $lines[$cursor] -cnotmatch '^F ([0-9]{1,4}) ([0-9]{1,6})$'){throw 'InvalidParityResponse'}
+        $idx=[int]$Matches[1];$count=[int]$Matches[2];$cursor++
+        if($idx -ne $index -or $count -gt 250000 -or $rows+$count -gt 250000){throw 'InvalidParityResponse'}
+        $index++;if($count -ne $meta.Count){$folderCountMismatch++}
         for($i=0;$i -lt $count;$i++){
             if($cursor -ge $lines.Count-1){throw 'InvalidParityResponse'}
-            $line=$lines[$cursor++];$date=$null
+            $line=$lines[$cursor];$cursor++;$date=$null
             if($line -cmatch '^R ((?:[A-F0-9]{2}){1,4096}) ([0-9]{1,19})$'){
                 $id=$Matches[1];try{$date=[datetime]::FromFileTimeUtc([long]$Matches[2]).ToLocalTime()}catch{throw 'InvalidParityDate'}
                 if($date.Year -ge 4500){throw 'InvalidParityDate'}
@@ -111,7 +112,8 @@ function Compare-Fast1Parity {param($Snapshot,[string]$Output,[string]$Nonce,[da
     $drift=Compare-Fast1CandidateSets -Safe $first.Candidates -Native $second.Candidates -BatchSize $BatchSize
     $stable=$stable -and $drift.Equal
     $cmp=Compare-Fast1CandidateSets -Safe $first.Candidates -Native $native.ToArray() -BatchSize $BatchSize
-    $pass=$stable -and $cmp.Equal -and $rows -eq $first.Rows
-    $status=if(-not $stable){'Inconclusive'}elseif($pass){'RawSelectionMatched'}else{'SelectionMismatch'}
-    [pscustomobject]@{Status=$status;Reason=$(if(-not $stable){'SafeSnapshotChanged'}elseif($pass){'ReadOnlyRawCandidateParity'}else{'CandidateOrCountMismatch'});Bits=$bits;HierarchyRows=$hier;SafeFolders=$first.Folders.Count;SafeRows=$first.Rows;NativeRows=$rows;SafeCandidates=$first.Candidates.Count;NativeCandidates=$native.Count;SafeOnly=$cmp.SafeOnly;NativeOnly=$cmp.NativeOnly;DateMismatch=$cmp.DateMismatch;RouteMismatch=$cmp.RouteMismatch;RankMismatch=$cmp.RankMismatch;ExceptionalNativeRows=$exceptional;SafeStable=$stable;RawSelectionParityProven=$pass}
+    $match=$stable -and $cmp.Equal -and $rows -eq $first.Rows -and $folderCountMismatch -eq 0
+    $pass=$match -and $first.Candidates.Count -gt 0
+    $status=if(-not $stable){'Inconclusive'}elseif($pass){'RawSelectionMatched'}elseif($match){'NoRawCandidates'}else{'SelectionMismatch'}
+    [pscustomobject]@{Status=$status;Reason=$(if(-not $stable){'SafeSnapshotChanged'}elseif($pass){'ReadOnlyRawCandidateParity'}elseif($match){'EmptyRawCandidateSet'}else{'CandidateOrCountMismatch'});Bits=$bits;HierarchyRows=$hier;SafeFolders=$first.Folders.Count;SafeRows=$first.Rows;NativeRows=$rows;SafeCandidates=$first.Candidates.Count;NativeCandidates=$native.Count;SafeOnly=$cmp.SafeOnly;NativeOnly=$cmp.NativeOnly;DateMismatch=$cmp.DateMismatch;RouteMismatch=$cmp.RouteMismatch;RankMismatch=$cmp.RankMismatch;ExceptionalNativeRows=$exceptional;FolderCountMismatch=$folderCountMismatch;SafeStable=$stable;RawSelectionParityProven=$pass}
 }
