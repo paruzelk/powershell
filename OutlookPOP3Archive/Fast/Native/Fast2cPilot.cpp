@@ -66,17 +66,21 @@ bool uniqueSource(const PilotTable& s,const PilotItem& item){
     return it!=s.keys.end()&&it->second.size()==1&&it->second[0]==item.id&&s.ids.count(item.id)==1;
 }
 std::vector<PilotItem> selectPilot(const PilotTable& s,const PilotTable& d,ULONG limit){
+#ifndef OPA_FAST3B_WRITER
     if(d.rows!=0)throw Failure{"PilotDestinationNotEmpty",E_ACCESSDENIED};
+#endif
     auto sorted=s.eligible;
     std::sort(sorted.begin(),sorted.end(),[](const PilotItem& a,const PilotItem& b){return a.date!=b.date?a.date<b.date:a.id<b.id;});
     std::vector<PilotItem> out;
-    for(const auto& row:sorted){if(uniqueSource(s,row)){out.push_back(row);if(out.size()==limit)break;}}
+    for(const auto& row:sorted){if(uniqueSource(s,row)&&d.keys.count(row.key)==0){out.push_back(row);if(out.size()==limit)break;}}
     return out;
 }
 void validatePilotPlan(const PilotTable& s,const PilotTable& d,const std::vector<PilotItem>& items){
+#ifndef OPA_FAST3B_WRITER
     if(d.rows!=0)throw Failure{"PilotDestinationNotEmpty",E_ACCESSDENIED};
+#endif
     for(const auto& row:items){
-        if(!uniqueSource(s,row)||!std::any_of(s.eligible.begin(),s.eligible.end(),[&](const PilotItem& current){return current.id==row.id&&current.key==row.key&&current.date==row.date;}))
+        if(d.keys.count(row.key)||!uniqueSource(s,row)||!std::any_of(s.eligible.begin(),s.eligible.end(),[&](const PilotItem& current){return current.id==row.id&&current.key==row.key&&current.date==row.date;}))
             throw Failure{"PilotPlanChanged",E_ACCESSDENIED};
     }
 }
@@ -113,7 +117,15 @@ void pilotSelfTest(){
     s.keys.erase(FolderId{11});s.ids.erase(FolderId{1});d.rows=1;d.ids={{9}};d.keys[FolderId{11}]={{9}};d.eligible={{{9},{11},100}};
     std::ostringstream out;auto r=observePilot(s,d,selected,out);if(r.moved!=1||r.notMoved!=1||r.unknown||out.str()!="M 09\nN\n")throw Failure{"PilotSelfTest",E_FAIL};
     d.eligible[0].date=101;std::ostringstream changed;r=observePilot(s,d,selected,changed);if(r.unknown!=1||r.notMoved!=1)throw Failure{"PilotSelfTest",E_FAIL};
+#ifdef OPA_FAST3B_WRITER
+    // Destination contains prior archive; source collision must be excluded.
+    s.keys[FolderId{11}]={{1}};s.ids.insert({1});s.rows=2;
+    auto next=selectPilot(s,d,2);if(next.size()!=1||next[0].id!=b.id)throw Failure{"PilotSelfTest",E_FAIL};
+    validatePilotPlan(s,d,next);
+    blocked=false;try{validatePilotPlan(s,d,{a});}catch(const Failure& e){blocked=std::string(e.stage)=="PilotPlanChanged";}if(!blocked)throw Failure{"PilotSelfTest",E_FAIL};
+#else
     blocked=false;try{(void)selectPilot(s,d,1);}catch(const Failure& e){blocked=std::string(e.stage)=="PilotDestinationNotEmpty";}if(!blocked)throw Failure{"PilotSelfTest",E_FAIL};
+#endif
 }
 #ifndef OPA_FAST3A_OBSERVER
 Ptr<IMsgStore> openPilotWritable(SystemMapi& api,IMAPISession* session,const FolderId& expected){
@@ -177,11 +189,36 @@ std::string runPilot(const PilotRequest& p,const std::string& mode){
     }
     return out.str();
 }
+#ifdef OPA_FAST3B_WRITER
+// The controller creates the durable Intent before launch. CREATE_NEW is
+// the one-shot native claim. Recovery opens/creates the same file exclusively:
+// a delayed orphan cannot claim it after recovery, and an active helper
+// prevents recovery. This is an operational fence, not an adversarial sandbox.
+HANDLE claimFast3b(const std::string& encoded){
+    auto bytes=hex(encoded);if(bytes.empty()||bytes.size()%2||bytes.size()>4096)throw Failure{"GroupGuardPath",E_INVALIDARG};
+    std::wstring path;path.reserve(bytes.size()/2);
+    for(size_t i=0;i<bytes.size();i+=2){auto c=static_cast<wchar_t>(bytes[i]|(uint16_t(bytes[i+1])<<8));if(!c)throw Failure{"GroupGuardPath",E_INVALIDARG};path.push_back(c);}
+    const std::wstring suffix=L".started";
+    if(path.size()<12||path[1]!=L':'||path[2]!=L'\\'||path.substr(path.size()-suffix.size())!=suffix)throw Failure{"GroupGuardPath",E_INVALIDARG};
+    auto h=CreateFileW(path.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_WRITE_THROUGH,nullptr);
+    if(h==INVALID_HANDLE_VALUE)throw Failure{"GroupGuardClaim",HRESULT_FROM_WIN32(GetLastError())};
+    const char marker[]="OPA-FAST3B-STARTED\n";DWORD written=0;
+    if(!WriteFile(h,marker,sizeof(marker)-1,&written,nullptr)||written!=sizeof(marker)-1||!FlushFileBuffers(h)){CloseHandle(h);throw Failure{"GroupGuardFlush",E_FAIL};}
+    return h;
+}
+#endif
 int main(int argc,char** argv){
     std::string nonce="-";
     try{
+#ifdef OPA_FAST3B_WRITER
+        if(argc<2||argc>3)throw Failure{"Arguments",E_INVALIDARG};
+        std::string mode=argv[1];
+        if((mode=="--move"||mode=="--test-guard")!=(argc==3))throw Failure{"Arguments",E_INVALIDARG};
+        if(mode=="--test-guard"){Handle guard{claimFast3b(argv[2])};std::cout<<"OPA-FAST3B GuardClaimed\n";return 0;}
+#else
         if(argc!=2)throw Failure{"Arguments",E_INVALIDARG};
         std::string mode=argv[1];
+#endif
         if(mode=="--selftest"){pilotSelfTest();std::cout<<"OPA-FAST2C/1 SelfTest 6\n";return 0;}
 #ifdef OPA_FAST3A_OBSERVER
         if(mode!="--observe"&&mode!="--validate-move")throw Failure{"Arguments",E_ACCESSDENIED};
@@ -191,6 +228,12 @@ int main(int argc,char** argv){
         if(_setmode(_fileno(stdin),_O_BINARY)==-1)throw Failure{"InputMode",E_FAIL};
         auto p=parsePilot(std::cin,mode=="--move"||mode=="--observe"||mode=="--validate-move");nonce=p.pair.nonce;
         if(mode=="--validate-plan"||mode=="--validate-move"){std::cout<<"OPA-FAST2C/1 "<<nonce<<" Valid "<<p.items.size()<<"\n";return 0;}
+#ifdef OPA_FAST3B_WRITER
+        if(mode=="--move"){
+            Handle guard{claimFast3b(argv[2])};
+            auto result=runPilot(p,mode);std::cout<<"OPA-FAST2C/1 "<<nonce<<" "<<result;return 0;
+        }
+#endif
         auto result=runPilot(p,mode);std::cout<<"OPA-FAST2C/1 "<<nonce<<" "<<result;return 0;
     }catch(const Failure& e){std::cout<<"OPA-FAST2C/1 "<<nonce<<" Blocked "<<e.stage<<" "<<static_cast<uint32_t>(e.hr)<<"\n";return 2;}
     catch(...){std::cout<<"OPA-FAST2C/1 "<<nonce<<" Blocked Unexpected 0\n";return 3;}

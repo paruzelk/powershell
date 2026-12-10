@@ -30,3 +30,11 @@ target_compile_features(OPAFast3aObserver PRIVATE cxx_std_17)
 target_compile_definitions(OPAFast3aObserver PRIVATE UNICODE _UNICODE OPA_FAST3A_OBSERVER)
 target_compile_options(OPAFast3aObserver PRIVATE /utf-8 /EHsc)
 target_link_libraries(OPAFast3aObserver PRIVATE advapi32)
+
+# FAST3b bounded continuation target, separate from accepted pilot and observer.
+add_executable(OPAFast3bWriter Native/Fast2cPilot.cpp)
+target_include_directories(OPAFast3bWriter PRIVATE "${MAPI_STUB_ROOT}/include")
+target_compile_features(OPAFast3bWriter PRIVATE cxx_std_17)
+target_compile_definitions(OPAFast3bWriter PRIVATE UNICODE _UNICODE OPA_FAST3B_WRITER)
+target_compile_options(OPAFast3bWriter PRIVATE /utf-8 /EHsc)
+target_link_libraries(OPAFast3bWriter PRIVATE advapi32)
