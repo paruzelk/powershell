@@ -37,19 +37,38 @@ uint64_t number(const std::string& s){
     if(s.empty()||s.size()>20||!std::all_of(s.begin(),s.end(),[](char c){return c>='0'&&c<='9';}))throw Failure{"Number",E_INVALIDARG};
     try{return std::stoull(s);}catch(...){throw Failure{"Number",E_INVALIDARG};}
 }
-struct Request {std::string nonce; DWORD pid; uint64_t start; std::vector<BYTE> store,root;};
+// ASCII wire field contains exact UTF-16LE code units as hex; no lossy ANSI conversion.
+std::wstring decodeProfile(const std::string& text){
+    auto b=hex(text);
+    if(b.size()%2||b.size()>128)throw Failure{"ProfileEncoding",E_INVALIDARG};
+    std::wstring name;name.reserve(b.size()/2);
+    for(size_t i=0;i<b.size();i+=2){
+        auto u=static_cast<unsigned>(b[i])|(static_cast<unsigned>(b[i+1])<<8);
+        if(u<32||u==127)throw Failure{"ProfileEncoding",E_INVALIDARG};
+        name.push_back(static_cast<wchar_t>(u));
+    }
+    for(size_t i=0;i<name.size();++i){
+        auto u=static_cast<unsigned>(name[i]);
+        if(u>=0xd800&&u<=0xdbff){
+            if(++i>=name.size()||name[i]<0xdc00||name[i]>0xdfff)throw Failure{"ProfileEncoding",E_INVALIDARG};
+        }else if(u>=0xdc00&&u<=0xdfff)throw Failure{"ProfileEncoding",E_INVALIDARG};
+    }
+    return name;
+}
+struct Request {std::string nonce; DWORD pid; uint64_t start; std::vector<BYTE> store,root; std::wstring profile;};
 Request parse(std::istream& in) {
     // Windows PowerShell's redirected stdin StreamWriter may emit a UTF-8 BOM.
     // Accept one exact preamble only before the protocol header; payload stays ASCII.
     if(in.peek()==0xef){
         if(in.get()!=0xef||in.get()!=0xbb||in.get()!=0xbf)throw Failure{"Protocol",E_INVALIDARG};
     }
-    if(line(in,32)!="OPA-FAST1/1")throw Failure{"Version",E_INVALIDARG};
+    if(line(in,32)!="OPA-FAST1/2")throw Failure{"Version",E_INVALIDARG};
     auto nonce=line(in,32); if(nonce.size()!=32||hex(nonce).size()!=16)throw Failure{"Nonce",E_INVALIDARG};
     auto pid=number(line(in,10));auto start=number(line(in,20));if(!pid||pid>MAXDWORD||!start)throw Failure{"Process",E_INVALIDARG};
     auto store=hex(line(in,8192));auto root=hex(line(in,8192));
+    auto profile=decodeProfile(line(in,256));
     if(in.peek()!=std::char_traits<char>::eof())throw Failure{"TrailingInput",E_INVALIDARG};
-    return {nonce,static_cast<DWORD>(pid),start,std::move(store),std::move(root)};
+    return {nonce,static_cast<DWORD>(pid),start,std::move(store),std::move(root),std::move(profile)};
 }
 std::vector<BYTE> tokenUser(HANDLE process) {
     HANDLE raw=nullptr;if(!OpenProcessToken(process,TOKEN_QUERY,&raw))throw Failure{"Token",E_ACCESSDENIED};
@@ -73,13 +92,43 @@ bool equal(IMAPISession* s,const std::vector<BYTE>& a,const SBinary& b){
     if(!b.cb||!b.lpb||b.cb>4096)throw Failure{"EntryId",E_FAIL};
     ULONG result=0;check(s->CompareEntryIDs(static_cast<ULONG>(a.size()),reinterpret_cast<LPENTRYID>(const_cast<BYTE*>(a.data())),b.cb,reinterpret_cast<LPENTRYID>(b.lpb),0,&result),"CompareStore");return result!=0;
 }
+// A named logon can still return a shared session for a different profile.
+// Use the MAPI subsystem status row (not an Exchange-specific profile section).
+// Called after the store-table scan, before any store is opened; parent timeout applies.
+void verifyProfile(IMAPISession* session,const std::wstring& expected){
+    LPMAPITABLE rt=nullptr;auto hr=session->GetStatusTable(0,&rt);
+    Ptr<IMAPITable> table(rt);check(hr,"ProfileTable");if(!table)throw Failure{"ProfileTable",E_FAIL};
+    SizedSPropTagArray(2,cols)={2,{PR_RESOURCE_TYPE,PR_DISPLAY_NAME_W}};
+    check(table->SetColumns(reinterpret_cast<LPSPropTagArray>(&cols),0),"ProfileColumns");
+    ULONG total=0,found=0;
+    for(;;){
+        Rows rows;check(table->QueryRows(64,0,&rows.p),"ProfileRows");if(!rows.p)throw Failure{"ProfileRows",E_FAIL};
+        if(!rows.p->cRows)break;
+        if(rows.p->cRows>64||total+rows.p->cRows>4096)throw Failure{"ProfileRows",E_FAIL};
+        total+=rows.p->cRows;
+        for(ULONG i=0;i<rows.p->cRows;++i){
+            auto& row=rows.p->aRow[i];
+            if(row.cValues!=2||!row.lpProps||row.lpProps[0].ulPropTag!=PR_RESOURCE_TYPE)throw Failure{"ProfileRow",E_FAIL};
+            if(row.lpProps[0].Value.l!=MAPI_SUBSYSTEM)continue;
+            ++found;
+            if(row.lpProps[1].ulPropTag!=PR_DISPLAY_NAME_W||!row.lpProps[1].Value.lpszW)throw Failure{"ProfileRow",E_FAIL};
+            const auto* name=row.lpProps[1].Value.lpszW;
+            size_t len=0;while(len<=64&&name[len])++len;
+            if(!len||len>64||CompareStringOrdinal(name,static_cast<int>(len),expected.c_str(),static_cast<int>(expected.size()),TRUE)!=CSTR_EQUAL)
+                throw Failure{"ProfileMismatch",E_FAIL};
+        }
+    }
+    if(found!=1)throw Failure{"ProfileRow",E_FAIL};
+}
 ULONG discover(const Request& r){
     Handle outlook{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,r.pid)};verifyProcess(outlook.h,r);
     mapistub::ForceOutlookMAPI(true);Init init;
     LPMAPISESSION raw=nullptr;
-    // No default profile, UI, explicit new session, credentials or mail activation.
-    auto hr=MAPILogonEx(0,nullptr,nullptr,MAPI_EXTENDED|MAPI_EXPLICIT_PROFILE|MAPI_NO_MAIL|MAPI_TIMEOUT_SHORT,&raw);
-    Ptr<IMAPISession> session(raw);check(hr,"SharedLogon");if(!session)throw Failure{"Session",E_FAIL};
+    // Explicit existing OOM profile name; no default, UI, forced new session or credentials.
+    // MAPI can create a nonmessaging session if no shared session is available.
+    auto profile=r.profile;
+    auto hr=MAPILogonEx(0,profile.data(),nullptr,MAPI_EXTENDED|MAPI_UNICODE|MAPI_EXPLICIT_PROFILE|MAPI_NO_MAIL|MAPI_TIMEOUT_SHORT,&raw);
+    Ptr<IMAPISession> session(raw);check(hr,"NamedLogon");if(!session)throw Failure{"Session",E_FAIL};
     LPMAPITABLE rt=nullptr;hr=session->GetMsgStoresTable(0,&rt);Ptr<IMAPITable> table(rt);check(hr,"StoresTable");if(!table)throw Failure{"StoresTable",E_FAIL};
     SizedSPropTagArray(1,cols)={1,{PR_ENTRYID}};
     check(table->SetColumns(reinterpret_cast<LPSPropTagArray>(&cols),0),"StoreColumns");
@@ -92,6 +141,7 @@ ULONG discover(const Request& r){
             const auto& id=row.lpProps[0].Value.bin;if(equal(session.get(),r.store,id)){++matches;matched.assign(id.lpb,id.lpb+id.cb);}}
     }
     if(matches!=1)throw Failure{"StoreNotUnique",E_FAIL};
+    verifyProfile(session.get(),r.profile);
     verifyProcess(outlook.h,r);
     LPMDB sm=nullptr;hr=session->OpenMsgStore(0,static_cast<ULONG>(matched.size()),reinterpret_cast<LPENTRYID>(matched.data()),nullptr,MDB_NO_DIALOG|MDB_NO_MAIL,&sm);
     Ptr<IMsgStore> store(sm);check(hr,"OpenStore");if(!store)throw Failure{"OpenStore",E_FAIL};
@@ -124,7 +174,7 @@ int main(int argc,char** argv){
         if(_setmode(_fileno(stdin),_O_BINARY)==-1)throw Failure{"InputMode",E_FAIL};
         auto r=parse(std::cin);nonce=r.nonce;
         ULONG n=command=="--probe"?discover(r):0;
-        std::cout<<"OPA-FAST1/1 "<<nonce<<" "<<(command=="--probe"?"MatchedStoreRoot":"ValidRequest")<<" "<<sizeof(void*)*8<<" "<<n<<"\n";return 0;
-    }catch(const Failure& e){std::cout<<"OPA-FAST1/1 "<<(nonce.empty()?"-":nonce)<<" Blocked "<<e.stage<<" "<<static_cast<uint32_t>(e.hr)<<"\n";return 2;}
-    catch(...){std::cout<<"OPA-FAST1/1 - Blocked Unexpected 0\n";return 3;}
+        std::cout<<"OPA-FAST1/2 "<<nonce<<" "<<(command=="--probe"?"MatchedStoreRoot":"ValidRequest")<<" "<<sizeof(void*)*8<<" "<<n<<"\n";return 0;
+    }catch(const Failure& e){std::cout<<"OPA-FAST1/2 "<<(nonce.empty()?"-":nonce)<<" Blocked "<<e.stage<<" "<<static_cast<uint32_t>(e.hr)<<"\n";return 2;}
+    catch(...){std::cout<<"OPA-FAST1/2 - Blocked Unexpected 0\n";return 3;}
 }
