@@ -14,15 +14,65 @@
 #include <io.h>
 #include <fcntl.h>
 #include <cstdio>
-namespace mapistub { void ForceOutlookMAPI(bool); HMODULE GetMAPIHandle(); }
 struct Failure { const char* stage; HRESULT hr; };
 void check(HRESULT hr,const char* stage) { if(hr!=S_OK) throw Failure{stage,hr}; }
 template<class T> struct Release { void operator()(T* p) const {if(p)p->Release();} };
 template<class T> using Ptr=std::unique_ptr<T,Release<T>>;
 struct Handle { HANDLE h; ~Handle(){if(h)CloseHandle(h);} };
-struct Init { Init(){MAPIINIT_0 i{MAPI_INIT_VERSION,0};check(MAPIInitialize(&i),"Initialize");} ~Init(){MAPIUninitialize();} };
-struct Rows { LPSRowSet p=nullptr; ~Rows(){if(p){for(ULONG i=0;i<p->cRows;++i)MAPIFreeBuffer(p->aRow[i].lpProps);MAPIFreeBuffer(p);}} };
-struct Props { LPSPropValue p=nullptr; ~Props(){if(p)MAPIFreeBuffer(p);} };
+// Resolve only the public system stub. Do not load Outlook's private DLL by
+// discovery and do not fall back to another module if a public export is absent.
+struct Module {
+    HMODULE h=nullptr;
+    ~Module(){if(h)FreeLibrary(h);}
+    Module()=default;Module(const Module&)=delete;Module& operator=(const Module&)=delete;
+};
+struct SystemMapi {
+    Module module;
+    decltype(&::MAPIInitialize) initialize=nullptr;
+    decltype(&::MAPIUninitialize) uninitialize=nullptr;
+    decltype(&::MAPILogonEx) logon=nullptr;
+    decltype(&::MAPIFreeBuffer) freeBuffer=nullptr;
+    template<class T> T resolve(const char* name,const char* decorated,const char* stage){
+        auto p=GetProcAddress(module.h,name);
+#if defined(_M_IX86)
+        if(!p)p=GetProcAddress(module.h,decorated);
+#else
+        (void)decorated;
+#endif
+        if(!p)throw Failure{stage,HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND)};
+        return reinterpret_cast<T>(p);
+    }
+    SystemMapi(){
+        wchar_t system[MAX_PATH]{},loaded[32768]{};
+        auto n=GetSystemDirectoryW(system,MAX_PATH);
+        if(!n||n>=MAX_PATH)throw Failure{"SystemMapiPath",E_FAIL};
+        std::wstring expected=std::wstring(system,n)+L"\\mapi32.dll";
+        // Search only the appropriate Windows system directory (WOW64 for x86).
+        module.h=LoadLibraryExW(expected.c_str(),nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if(!module.h)throw Failure{"SystemMapiLoad",HRESULT_FROM_WIN32(GetLastError())};
+        auto len=GetModuleFileNameW(module.h,loaded,32768);
+        if(!len||len>=32768)throw Failure{"SystemMapiPath",E_FAIL};
+        bool same=_wcsicmp(loaded,expected.c_str())==0;
+#if defined(_M_IX86)
+        if(!same){
+            wchar_t wow[MAX_PATH]{};
+            auto m=GetSystemWow64DirectoryW(wow,MAX_PATH);
+            if(m&&m<MAX_PATH){
+                auto alternate=std::wstring(wow,m)+L"\\mapi32.dll";
+                same=_wcsicmp(loaded,alternate.c_str())==0;
+            }
+        }
+#endif
+        if(!same)throw Failure{"SystemMapiPath",E_ACCESSDENIED};
+        initialize=resolve<decltype(initialize)>("MAPIInitialize","MAPIInitialize@4","SystemMapiExport");
+        uninitialize=resolve<decltype(uninitialize)>("MAPIUninitialize","MAPIUninitialize@0","SystemMapiExport");
+        freeBuffer=resolve<decltype(freeBuffer)>("MAPIFreeBuffer","MAPIFreeBuffer@4","SystemMapiExport");
+        logon=resolve<decltype(logon)>("MAPILogonEx","MAPILogonEx@20","LogonExport");
+    }
+};
+struct Init { SystemMapi& api; explicit Init(SystemMapi& a):api(a){check(api.initialize(nullptr),"Initialize");} ~Init(){api.uninitialize();} };
+struct Rows { SystemMapi& api; LPSRowSet p=nullptr; explicit Rows(SystemMapi& a):api(a){} ~Rows(){if(p){for(ULONG i=0;i<p->cRows;++i)api.freeBuffer(p->aRow[i].lpProps);api.freeBuffer(p);}} };
+struct Props { SystemMapi& api; LPSPropValue p=nullptr; explicit Props(SystemMapi& a):api(a){} ~Props(){if(p)api.freeBuffer(p);} };
 std::string line(std::istream& in,size_t max) {
     std::string s; char c;
     while(in.get(c)){if(c=='\n')return s;if(c=='\r'||s.size()==max||c<32||c>126)throw Failure{"Protocol",E_INVALIDARG};s+=c;}
@@ -62,7 +112,7 @@ Request parse(std::istream& in) {
     if(in.peek()==0xef){
         if(in.get()!=0xef||in.get()!=0xbb||in.get()!=0xbf)throw Failure{"Protocol",E_INVALIDARG};
     }
-    if(line(in,32)!="OPA-FAST1/2")throw Failure{"Version",E_INVALIDARG};
+    if(line(in,32)!="OPA-FAST1/3")throw Failure{"Version",E_INVALIDARG};
     auto nonce=line(in,32); if(nonce.size()!=32||hex(nonce).size()!=16)throw Failure{"Nonce",E_INVALIDARG};
     auto pid=number(line(in,10));auto start=number(line(in,20));if(!pid||pid>MAXDWORD||!start)throw Failure{"Process",E_INVALIDARG};
     auto store=hex(line(in,8192));auto root=hex(line(in,8192));
@@ -95,14 +145,14 @@ bool equal(IMAPISession* s,const std::vector<BYTE>& a,const SBinary& b){
 // A named logon can still return a shared session for a different profile.
 // Use the MAPI subsystem status row (not an Exchange-specific profile section).
 // Called after the store-table scan, before any store is opened; parent timeout applies.
-void verifyProfile(IMAPISession* session,const std::wstring& expected){
+void verifyProfile(SystemMapi& api,IMAPISession* session,const std::wstring& expected){
     LPMAPITABLE rt=nullptr;auto hr=session->GetStatusTable(MAPI_UNICODE,&rt);
     Ptr<IMAPITable> table(rt);check(hr,"ProfileTable");if(!table)throw Failure{"ProfileTable",E_FAIL};
     SizedSPropTagArray(2,cols)={2,{PR_RESOURCE_TYPE,PR_DISPLAY_NAME_W}};
     check(table->SetColumns(reinterpret_cast<LPSPropTagArray>(&cols),0),"ProfileColumns");
     ULONG total=0,found=0;
     for(;;){
-        Rows rows;check(table->QueryRows(64,0,&rows.p),"ProfileRows");if(!rows.p)throw Failure{"ProfileRows",E_FAIL};
+        Rows rows(api);check(table->QueryRows(64,0,&rows.p),"ProfileRows");if(!rows.p)throw Failure{"ProfileRows",E_FAIL};
         if(!rows.p->cRows)break;
         if(rows.p->cRows>64||total+rows.p->cRows>4096)throw Failure{"ProfileRows",E_FAIL};
         total+=rows.p->cRows;
@@ -122,17 +172,7 @@ void verifyProfile(IMAPISession* session,const std::wstring& expected){
 }
 ULONG discover(const Request& r){
     Handle outlook{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,r.pid)};verifyProcess(outlook.h,r);
-    mapistub::ForceOutlookMAPI(true);Init init;
-    // The pinned stub also returns MAPI_E_CALL_FAILED if its target export is absent.
-    // Distinguish that condition before calling it; use the exact stub export spelling.
-    auto module=mapistub::GetMAPIHandle();
-#if defined(_M_IX86)
-    constexpr auto logonExport="MAPILogonEx@20";
-#else
-    constexpr auto logonExport="MAPILogonEx";
-#endif
-    if(!module||!GetProcAddress(module,logonExport))
-        throw Failure{"LogonExport",HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND)};
+    SystemMapi api;Init init(api);
     LPMAPISESSION raw=nullptr;
     // Match the named-profile flags of Microsoft's MrMAPI. Explicitly request a
     // separate nonmessaging session for the already observed existing profile.
@@ -140,26 +180,26 @@ ULONG discover(const Request& r){
     auto profile=r.profile;
     constexpr ULONG flags=MAPI_EXTENDED|MAPI_NO_MAIL|MAPI_UNICODE|MAPI_NEW_SESSION;
     static_assert((flags & (MAPI_LOGON_UI|MAPI_ALLOW_OTHERS|MAPI_FORCE_DOWNLOAD|MAPI_TIMEOUT_SHORT))==0,"Nonmessaging independent logon");
-    auto hr=MAPILogonEx(0,profile.data(),nullptr,flags,&raw);
+    auto hr=api.logon(0,profile.data(),nullptr,flags,&raw);
     Ptr<IMAPISession> session(raw);check(hr,"IndependentLogon");if(!session)throw Failure{"Session",E_FAIL};
     LPMAPITABLE rt=nullptr;hr=session->GetMsgStoresTable(0,&rt);Ptr<IMAPITable> table(rt);check(hr,"StoresTable");if(!table)throw Failure{"StoresTable",E_FAIL};
     SizedSPropTagArray(1,cols)={1,{PR_ENTRYID}};
     check(table->SetColumns(reinterpret_cast<LPSPropTagArray>(&cols),0),"StoreColumns");
     std::vector<BYTE> matched;ULONG matches=0,total=0;
     for(;;){
-        Rows rows;check(table->QueryRows(128,0,&rows.p),"StoreRows");if(!rows.p)throw Failure{"StoreRows",E_FAIL};
+        Rows rows(api);check(table->QueryRows(128,0,&rows.p),"StoreRows");if(!rows.p)throw Failure{"StoreRows",E_FAIL};
         if(!rows.p->cRows)break;
         if(rows.p->cRows>128||total+rows.p->cRows>4096)throw Failure{"StoreLimit",E_FAIL};total+=rows.p->cRows;
         for(ULONG i=0;i<rows.p->cRows;++i){auto& row=rows.p->aRow[i];if(row.cValues!=1||!row.lpProps||row.lpProps[0].ulPropTag!=PR_ENTRYID)throw Failure{"StoreRow",E_FAIL};
             const auto& id=row.lpProps[0].Value.bin;if(equal(session.get(),r.store,id)){++matches;matched.assign(id.lpb,id.lpb+id.cb);}}
     }
     if(matches!=1)throw Failure{"StoreNotUnique",E_FAIL};
-    verifyProfile(session.get(),r.profile);
+    verifyProfile(api,session.get(),r.profile);
     verifyProcess(outlook.h,r);
     LPMDB sm=nullptr;hr=session->OpenMsgStore(0,static_cast<ULONG>(matched.size()),reinterpret_cast<LPENTRYID>(matched.data()),nullptr,MDB_NO_DIALOG|MDB_NO_MAIL,&sm);
     Ptr<IMsgStore> store(sm);check(hr,"OpenStore");if(!store)throw Failure{"OpenStore",E_FAIL};
     // Match provider's IPM subtree against the root OOM discovered.
-    SizedSPropTagArray(1,rootTag)={1,{PR_IPM_SUBTREE_ENTRYID}};ULONG count=0;Props rootProp;
+    SizedSPropTagArray(1,rootTag)={1,{PR_IPM_SUBTREE_ENTRYID}};ULONG count=0;Props rootProp(api);
     check(store->GetProps(reinterpret_cast<LPSPropTagArray>(&rootTag),0,&count,&rootProp.p),"RootProperty");
     if(count!=1||!rootProp.p||rootProp.p[0].ulPropTag!=PR_IPM_SUBTREE_ENTRYID)throw Failure{"RootProperty",E_FAIL};
     auto& root=rootProp.p[0].Value.bin;if(!root.cb||!root.lpb||root.cb>4096)throw Failure{"RootId",E_FAIL};
@@ -171,7 +211,7 @@ ULONG discover(const Request& r){
     LPMAPITABLE ht=nullptr;hr=folder->GetHierarchyTable(CONVENIENT_DEPTH,&ht);Ptr<IMAPITable> hierarchy(ht);check(hr,"Hierarchy");if(!hierarchy)throw Failure{"Hierarchy",E_FAIL};
     check(hierarchy->SetColumns(reinterpret_cast<LPSPropTagArray>(&cols),0),"FolderColumns");
     ULONG folders=0;
-    for(;;){Rows rows;check(hierarchy->QueryRows(128,0,&rows.p),"FolderRows");if(!rows.p)throw Failure{"FolderRows",E_FAIL};if(!rows.p->cRows)break;
+    for(;;){Rows rows(api);check(hierarchy->QueryRows(128,0,&rows.p),"FolderRows");if(!rows.p)throw Failure{"FolderRows",E_FAIL};if(!rows.p->cRows)break;
         if(rows.p->cRows>128||folders+rows.p->cRows>100000)throw Failure{"FolderLimit",E_FAIL};
         for(ULONG i=0;i<rows.p->cRows;++i){auto& row=rows.p->aRow[i];if(row.cValues!=1||!row.lpProps||row.lpProps[0].ulPropTag!=PR_ENTRYID||!row.lpProps[0].Value.bin.cb||!row.lpProps[0].Value.bin.lpb)throw Failure{"FolderRow",E_FAIL};}
         folders+=rows.p->cRows;
@@ -187,7 +227,7 @@ int main(int argc,char** argv){
         if(_setmode(_fileno(stdin),_O_BINARY)==-1)throw Failure{"InputMode",E_FAIL};
         auto r=parse(std::cin);nonce=r.nonce;
         ULONG n=command=="--probe"?discover(r):0;
-        std::cout<<"OPA-FAST1/2 "<<nonce<<" "<<(command=="--probe"?"MatchedStoreRoot":"ValidRequest")<<" "<<sizeof(void*)*8<<" "<<n<<"\n";return 0;
-    }catch(const Failure& e){std::cout<<"OPA-FAST1/2 "<<(nonce.empty()?"-":nonce)<<" Blocked "<<e.stage<<" "<<static_cast<uint32_t>(e.hr)<<"\n";return 2;}
-    catch(...){std::cout<<"OPA-FAST1/2 - Blocked Unexpected 0\n";return 3;}
+        std::cout<<"OPA-FAST1/3 "<<nonce<<" "<<(command=="--probe"?"MatchedStoreRoot":"ValidRequest")<<" "<<sizeof(void*)*8<<" "<<n<<"\n";return 0;
+    }catch(const Failure& e){std::cout<<"OPA-FAST1/3 "<<(nonce.empty()?"-":nonce)<<" Blocked "<<e.stage<<" "<<static_cast<uint32_t>(e.hr)<<"\n";return 2;}
+    catch(...){std::cout<<"OPA-FAST1/3 - Blocked Unexpected 0\n";return 3;}
 }
