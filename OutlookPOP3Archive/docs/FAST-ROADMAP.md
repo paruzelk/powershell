@@ -32,3 +32,8 @@ SAFE-STABLE CI 48073194438 и публикация PASS, 5121/168. Отдель�
 ## FAST1 — 09.12.2026
 
 [Read-only implementation and acceptance](FAST1-READONLY.md) committed; CI and live discovery pending. Structural history scan is not original proof replay. Do not advance to FAST2 until actual build/test evidence, local identity review and isolated backup/legacy writer exclusion plus explicit reduced guarantee acceptance. No production writer.
+
+
+## Контрольная точка FAST1d1 — 10.12.2026
+
+CI 48538761682 PASS (67/67 на x86 и x64), оператор сообщил реальный x64 MatchedStoreRoot, 15 строк иерархии, совпадение профиля, exit 0, MoveInvocations=0. Принят этап подключения и read-only обнаружения конкретного PST на локальной станции. Следующий предлагаемый подэтап **FAST1e** — сопоставление папок, отбора по дате, порядка и маршрутов с оригинальным Safe без перемещения и изменения истории. Проверка совместимости исторических доказательств и барьер старого Safe writer остаются открыты; отдельное согласие с гарантиями Fast, резервная копия и изолированное тестирование обязательны до реального FAST2. См. [текущий контекст](PROJECT-CONTEXT.md). Не повторять уже принятые тесты подключения.
