@@ -28,7 +28,7 @@ function ConvertFrom-OPAFast1NativeFailure {
     }
     $responseNonce=$Matches[1];$stage=$Matches[2];$hrText=$Matches[3]
     $early=@('Arguments','InputMode','Protocol','Version','Nonce','Number','Process','Hex','TrailingInput','ProfileEncoding')
-    $late=@('ProcessIdentity','ProcessImage','ProcessOwner','Token','ProcessSession','ProcessStartMismatch','ProcessQuery','BitnessMismatch','Initialize','NamedLogon','Session','ProfileTable','ProfileColumns','ProfileRows','ProfileRow','ProfileMismatch','StoresTable','StoreColumns','StoreRows','StoreLimit','StoreRow','EntryId','CompareStore','StoreNotUnique','OpenStore','RootProperty','RootId','CompareRoot','RootMismatch','OpenRoot','RootType','Hierarchy','FolderColumns','FolderRows','FolderLimit','FolderRow')
+    $late=@('ProcessIdentity','ProcessImage','ProcessOwner','Token','ProcessSession','ProcessStartMismatch','ProcessQuery','BitnessMismatch','Initialize','LogonExport','IndependentLogon','Session','ProfileTable','ProfileColumns','ProfileRows','ProfileRow','ProfileMismatch','StoresTable','StoreColumns','StoreRows','StoreLimit','StoreRow','EntryId','CompareStore','StoreNotUnique','OpenStore','RootProperty','RootId','CompareRoot','RootMismatch','OpenRoot','RootType','Hierarchy','FolderColumns','FolderRows','FolderLimit','FolderRow')
     $correlated=$responseNonce -ceq $ExpectedNonce
     if(($responseNonce -ceq '-' -and $stage -cnotin $early) -or
        ($responseNonce -cne '-' -and (-not $correlated -or $stage -cnotin $late))){
@@ -140,4 +140,4 @@ try{
         $proc.Dispose()
     }
 }
-[pscustomobject]@{Schema='OPA.Fast1.Discovery.1';Status=$status;Reason=$reason;NativeExitCode=$nativeExit;NativeStage=$nativeStage;NativeHResult=$nativeHr;NativeResponseCorrelated=$nativeCorrelated;NativeBits=$bits;HierarchyRows=$folders;NativeProfileMatched=($status -ceq 'MatchedStoreRoot');SharedSessionIdentityProven=$false;SelectionParityProven=$false;WriterPermit=$false;MoveInvocations=0;ProductionReady=$false}
+[pscustomobject]@{Schema='OPA.Fast1.Discovery.1';Status=$status;Reason=$reason;NativeLogonMode='ExplicitNonMessagingNewSession';NativeExitCode=$nativeExit;NativeStage=$nativeStage;NativeHResult=$nativeHr;NativeResponseCorrelated=$nativeCorrelated;NativeBits=$bits;HierarchyRows=$folders;NativeProfileMatched=($status -ceq 'MatchedStoreRoot');SharedSessionIdentityProven=$false;SelectionParityProven=$false;WriterPermit=$false;MoveInvocations=0;ProductionReady=$false}
