@@ -14,3 +14,11 @@ target_compile_features(OPAFast1Probe PRIVATE cxx_std_17)
 target_compile_definitions(OPAFast1Probe PRIVATE UNICODE _UNICODE)
 target_compile_options(OPAFast1Probe PRIVATE /utf-8 /EHsc)
 target_link_libraries(OPAFast1Probe PRIVATE advapi32)
+
+# Separate one-shot pilot; never linked into the read-only helper.
+add_executable(OPAFast2cPilot Native/Fast2cPilot.cpp)
+target_include_directories(OPAFast2cPilot PRIVATE "${MAPI_STUB_ROOT}/include")
+target_compile_features(OPAFast2cPilot PRIVATE cxx_std_17)
+target_compile_definitions(OPAFast2cPilot PRIVATE UNICODE _UNICODE)
+target_compile_options(OPAFast2cPilot PRIVATE /utf-8 /EHsc)
+target_link_libraries(OPAFast2cPilot PRIVATE advapi32)
