@@ -229,6 +229,56 @@ std::string hexId(const SBinary& b){
     for(ULONG i=0;i<b.cb;++i){s+=digits[b.lpb[i]>>4];s+=digits[b.lpb[i]&15];}
     return s;
 }
+// Match opaque IDs using the store provider, not byte equality. Keep all
+// hierarchy rows so a duplicate or alias cannot silently hide ambiguity.
+template<class Compare>
+std::vector<FolderRequest> resolveParityFolders(const std::vector<FolderRequest>& requested,
+    const std::vector<std::vector<BYTE>>& hierarchyIds,Compare compare){
+    if(uint64_t(requested.size())*hierarchyIds.size()>1000000ULL)
+        throw Failure{"ParityCompareLimit",E_FAIL};
+    std::vector<FolderRequest> resolved;
+    std::set<size_t> used;
+    for(const auto& req:requested){
+        size_t index=0,found=0;
+        for(size_t i=0;i<hierarchyIds.size();++i){
+            if(compare(req.id,hierarchyIds[i])){index=i;if(++found>1)throw Failure{"ParityFolderAmbiguous",E_FAIL};}
+        }
+        if(!found)throw Failure{"ParityFolderMissing",E_FAIL};
+        if(!used.insert(index).second)throw Failure{"ParityFolderReuse",E_FAIL};
+        resolved.push_back({hierarchyIds[index],req.sent});
+    }
+    return resolved;
+}
+bool compareFolderIds(IMsgStore* store,const std::vector<BYTE>& a,const std::vector<BYTE>& b){
+    ULONG same=0;
+    check(store->CompareEntryIDs(static_cast<ULONG>(a.size()),reinterpret_cast<LPENTRYID>(const_cast<BYTE*>(a.data())),
+        static_cast<ULONG>(b.size()),reinterpret_cast<LPENTRYID>(const_cast<BYTE*>(b.data())),0,&same),"ParityFolderCompare");
+    return same!=0;
+}
+// Fixed fixtures model provider-equivalent aliases, not a real PST.
+void testParityFolderResolution(){
+    using Id=std::vector<BYTE>;
+    auto same=[](const Id& a,const Id& b){return a.back()==b.back();};
+    auto require=[](bool ok){if(!ok)throw Failure{"ParityFolderSelfTest",E_FAIL};};
+    const std::vector<FolderRequest> req={{{1,7},false},{{1,8},true}};
+    const std::vector<Id> ids={{2,8},{2,7},{2,9}};
+    auto result=resolveParityFolders(req,ids,same);
+    require(result.size()==2&&result[0].id==ids[1]&&!result[0].sent&&result[1].id==ids[0]&&result[1].sent);
+    auto rejects=[&](const std::vector<FolderRequest>& r,const std::vector<Id>& h,const char* stage){
+        try{(void)resolveParityFolders(r,h,same);}
+        catch(const Failure& e){return std::string(e.stage)==stage;}
+        return false;
+    };
+    require(rejects(req,{{2,7}},"ParityFolderMissing"));
+    require(rejects(req,{{2,7},{3,7},{2,8}},"ParityFolderAmbiguous"));
+    require(rejects({{{1,7},false},{{3,7},true}},ids,"ParityFolderReuse"));
+    require(resolveParityFolders(std::vector<FolderRequest>{},ids,same).empty());
+    require(rejects(std::vector<FolderRequest>(1001,req[0]),std::vector<Id>(1000,ids[0]),"ParityCompareLimit"));
+    bool propagated=false;
+    try{(void)resolveParityFolders(req,ids,[](const Id&,const Id&)->bool{throw Failure{"ParityFolderCompare",E_ACCESSDENIED};});}
+    catch(const Failure& e){propagated=std::string(e.stage)=="ParityFolderCompare"&&e.hr==E_ACCESSDENIED;}
+    require(propagated);
+}
 void readParityFolder(SystemMapi& api,IMsgStore* store,const FolderRequest& req,size_t index,std::ostringstream& out,ULONG& total){
     ULONG type=0;LPUNKNOWN obj=nullptr;
     auto hr=store->OpenEntry(static_cast<ULONG>(req.id.size()),reinterpret_cast<LPENTRYID>(const_cast<BYTE*>(req.id.data())),nullptr,0,&type,&obj);
@@ -300,27 +350,32 @@ ULONG discover(const Request& r,std::ostringstream* parity=nullptr){
     auto folder=static_cast<IMAPIFolder*>(owner.get());
     LPMAPITABLE ht=nullptr;hr=folder->GetHierarchyTable(CONVENIENT_DEPTH,&ht);Ptr<IMAPITable> hierarchy(ht);check(hr,"Hierarchy");if(!hierarchy)throw Failure{"Hierarchy",E_FAIL};
     check(hierarchy->SetColumns(reinterpret_cast<LPSPropTagArray>(&cols),0),"FolderColumns");
-    ULONG folders=0;std::set<std::vector<BYTE>> hierarchyIds;
-    if(parity)hierarchyIds.insert(r.root);
+    ULONG folders=0;std::vector<std::vector<BYTE>> hierarchyIds;std::set<std::vector<BYTE>> rawHierarchyIds;
+    if(parity){hierarchyIds.emplace_back(root.lpb,root.lpb+root.cb);rawHierarchyIds.insert(hierarchyIds.back());}
     for(;;){Rows rows(api);check(hierarchy->QueryRows(128,0,&rows.p),"FolderRows");if(!rows.p)throw Failure{"FolderRows",E_FAIL};if(!rows.p->cRows)break;
         if(rows.p->cRows>128||folders+rows.p->cRows>100000)throw Failure{"FolderLimit",E_FAIL};
         for(ULONG i=0;i<rows.p->cRows;++i){auto& row=rows.p->aRow[i];if(row.cValues!=1||!row.lpProps||row.lpProps[0].ulPropTag!=PR_ENTRYID||!row.lpProps[0].Value.bin.cb||!row.lpProps[0].Value.bin.lpb)throw Failure{"FolderRow",E_FAIL};
-            if(parity){auto& id=row.lpProps[0].Value.bin;if(id.cb>4096||!hierarchyIds.insert(std::vector<BYTE>(id.lpb,id.lpb+id.cb)).second)throw Failure{"ParityFolderIdentity",E_FAIL};}}
+            if(parity){auto& id=row.lpProps[0].Value.bin;if(id.cb>4096)throw Failure{"ParityHierarchyId",E_FAIL};hierarchyIds.emplace_back(id.lpb,id.lpb+id.cb);if(!rawHierarchyIds.insert(hierarchyIds.back()).second)throw Failure{"ParityHierarchyDuplicate",E_FAIL};}}
         folders+=rows.p->cRows;
     }
-    if(parity){ULONG total=0;for(size_t i=0;i<r.folders.size();++i){if(hierarchyIds.count(r.folders[i].id)!=1)throw Failure{"ParityFolderIdentity",E_FAIL};readParityFolder(api,store.get(),r.folders[i],i,*parity,total);}*parity<<"Z "<<total<<"\n";}
+    if(parity){
+        auto resolved=resolveParityFolders(r.folders,hierarchyIds,[&](const auto& a,const auto& b){return compareFolderIds(store.get(),a,b);});
+        ULONG total=0;for(size_t i=0;i<resolved.size();++i)readParityFolder(api,store.get(),resolved[i],i,*parity,total);
+        *parity<<"Z "<<total<<"\n";
+    }
     verifyProcess(outlook.h,r);return folders;
 }
 int main(int argc,char** argv){
     std::string nonce;
     try{
         if(argc!=2)throw Failure{"Arguments",E_INVALIDARG};
-        std::string command(argv[1]);if(command!="--probe"&&command!="--validate-request"&&command!="--selftest-profile-status"&&command!="--parity"&&command!="--validate-parity-request")throw Failure{"Arguments",E_INVALIDARG};
+        std::string command(argv[1]);if(command!="--probe"&&command!="--validate-request"&&command!="--selftest-profile-status"&&command!="--parity"&&command!="--validate-parity-request"&&command!="--selftest-parity-folders")throw Failure{"Arguments",E_INVALIDARG};
         // ASCII protocol lines use LF; binary mode preserves framing and any Windows UTF-8 preamble.
         if(_setmode(_fileno(stdin),_O_BINARY)==-1)throw Failure{"InputMode",E_FAIL};
         auto r=parse(std::cin,command=="--parity"||command=="--validate-parity-request");nonce=r.nonce;
         if(command=="--validate-parity-request"){std::cout<<"OPA-FAST1/3 "<<nonce<<" ValidParityRequest "<<sizeof(void*)*8<<" "<<r.folders.size()<<"\n";return 0;}
         if(command=="--parity"){std::ostringstream rows;auto n=discover(r,&rows);std::cout<<"OPA-FAST1/3 "<<nonce<<" ParityRows "<<sizeof(void*)*8<<" "<<n<<"\n"<<rows.str();return 0;}
+        if(command=="--selftest-parity-folders"){testParityFolderResolution();std::cout<<"OPA-FAST1/3 "<<nonce<<" ParityFolderTests "<<sizeof(void*)*8<<" 7\n";return 0;}
         if(command=="--selftest-profile-status"){testStatusProfile();std::cout<<"OPA-FAST1/3 "<<nonce<<" ProfileStatusTests "<<sizeof(void*)*8<<" 10\n";return 0;}
         ULONG n=command=="--probe"?discover(r):0;
         std::cout<<"OPA-FAST1/3 "<<nonce<<" "<<(command=="--probe"?"MatchedStoreRoot":"ValidRequest")<<" "<<sizeof(void*)*8<<" "<<n<<"\n";return 0;
