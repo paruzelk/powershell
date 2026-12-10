@@ -10,6 +10,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  # Update this single build label for every new Fast build; do not append the commit SHA to artifact names.
+  OPA_FAST_BUILD: FAST1d
 jobs:
   fast1:
     name: FAST1 ${{ matrix.arch }} build and synthetic checks
@@ -21,8 +24,10 @@ jobs:
         include:
           - arch: Win32
             bits: 32
+            artifact_arch: x86
           - arch: x64
             bits: 64
+            artifact_arch: x64
     steps:
       - uses: actions/checkout@v4
         with:
@@ -73,13 +78,14 @@ jobs:
           Copy-Item OutlookPOP3Archive/Fast/Invoke-OPAFastDiscovery.ps1,OutlookPOP3Archive/Fast/Test-OPAFastHistory.ps1 _fastartifact/
           Copy-Item OutlookPOP3Archive/docs/FAST1-READONLY.md _fastartifact/
           Get-ChildItem _mapistub -File -Filter 'LICENSE*' | Copy-Item -Destination _fastartifact/
-          $info=[ordered]@{Schema='OPA.Fast1.Build.1';SourceCommit=$env:GITHUB_SHA;SafeBaseline='f2236661ac7d08698e5cefe0c15b3a7cbddeeb46';MAPIStubCommit='6be25b93855b947b4799b22323e8d50162d07560';NativeBits=${{ matrix.bits }};WriterPermit=$false;ProductionReady=$false;LiveOutlookTested=$false}
+          if($env:OPA_FAST_BUILD -cnotmatch '^FAST[A-Za-z0-9-]+$'){throw 'Invalid Fast build label'}
+          $info=[ordered]@{Schema='OPA.Fast1.Build.1';Build=$env:OPA_FAST_BUILD;SourceCommit=$env:GITHUB_SHA;ArtifactArchitecture='${{ matrix.artifact_arch }}';SafeBaseline='f2236661ac7d08698e5cefe0c15b3a7cbddeeb46';MAPIStubCommit='6be25b93855b947b4799b22323e8d50162d07560';NativeBits=${{ matrix.bits }};WriterPermit=$false;ProductionReady=$false;LiveOutlookTested=$false}
           [IO.File]::WriteAllText("$pwd\_fastartifact\BUILD-INFO.json",($info | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
           $lines=@(Get-ChildItem _fastartifact -File | Sort-Object Name | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(),$_.Name })
           [IO.File]::WriteAllLines("$pwd\_fastartifact\SHA256SUMS.txt",[string[]]$lines,[Text.UTF8Encoding]::new($false))
       - uses: actions/upload-artifact@v4
         with:
-          name: OutlookPOP3Archive-FAST1-${{ matrix.arch }}-${{ github.sha }}
+          name: OutlookPOP3Archive-${{ env.OPA_FAST_BUILD }}-${{ matrix.artifact_arch }}
           path: _fastartifact/
           if-no-files-found: error
           retention-days: 14
