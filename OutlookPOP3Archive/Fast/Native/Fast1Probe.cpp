@@ -14,7 +14,7 @@
 #include <io.h>
 #include <fcntl.h>
 #include <cstdio>
-namespace mapistub { void ForceOutlookMAPI(bool); }
+namespace mapistub { void ForceOutlookMAPI(bool); HMODULE GetMAPIHandle(); }
 struct Failure { const char* stage; HRESULT hr; };
 void check(HRESULT hr,const char* stage) { if(hr!=S_OK) throw Failure{stage,hr}; }
 template<class T> struct Release { void operator()(T* p) const {if(p)p->Release();} };
@@ -123,12 +123,25 @@ void verifyProfile(IMAPISession* session,const std::wstring& expected){
 ULONG discover(const Request& r){
     Handle outlook{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,r.pid)};verifyProcess(outlook.h,r);
     mapistub::ForceOutlookMAPI(true);Init init;
+    // The pinned stub also returns MAPI_E_CALL_FAILED if its target export is absent.
+    // Distinguish that condition before calling it; use the exact stub export spelling.
+    auto module=mapistub::GetMAPIHandle();
+#if defined(_M_IX86)
+    constexpr auto logonExport="MAPILogonEx@20";
+#else
+    constexpr auto logonExport="MAPILogonEx";
+#endif
+    if(!module||!GetProcAddress(module,logonExport))
+        throw Failure{"LogonExport",HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND)};
     LPMAPISESSION raw=nullptr;
-    // Explicit existing OOM profile name; no default, UI, forced new session or credentials.
-    // MAPI can create a nonmessaging session if no shared session is available.
+    // Match the named-profile flags of Microsoft's MrMAPI. Explicitly request a
+    // separate nonmessaging session for the already observed existing profile.
+    // No default, UI, credentials, shared-session publication or automatic retry.
     auto profile=r.profile;
-    auto hr=MAPILogonEx(0,profile.data(),nullptr,MAPI_EXTENDED|MAPI_UNICODE|MAPI_EXPLICIT_PROFILE|MAPI_NO_MAIL|MAPI_TIMEOUT_SHORT,&raw);
-    Ptr<IMAPISession> session(raw);check(hr,"NamedLogon");if(!session)throw Failure{"Session",E_FAIL};
+    constexpr ULONG flags=MAPI_EXTENDED|MAPI_NO_MAIL|MAPI_UNICODE|MAPI_NEW_SESSION;
+    static_assert((flags & (MAPI_LOGON_UI|MAPI_ALLOW_OTHERS|MAPI_FORCE_DOWNLOAD|MAPI_TIMEOUT_SHORT))==0,"Nonmessaging independent logon");
+    auto hr=MAPILogonEx(0,profile.data(),nullptr,flags,&raw);
+    Ptr<IMAPISession> session(raw);check(hr,"IndependentLogon");if(!session)throw Failure{"Session",E_FAIL};
     LPMAPITABLE rt=nullptr;hr=session->GetMsgStoresTable(0,&rt);Ptr<IMAPITable> table(rt);check(hr,"StoresTable");if(!table)throw Failure{"StoresTable",E_FAIL};
     SizedSPropTagArray(1,cols)={1,{PR_ENTRYID}};
     check(table->SetColumns(reinterpret_cast<LPSPropTagArray>(&cols),0),"StoreColumns");
