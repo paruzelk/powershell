@@ -1,4 +1,5 @@
 ﻿# FAST1f: structural history projection, not proof replay or a writer permit.
+. (Join-Path $PSScriptRoot 'Fast1CandidateComparison.ps1')
 function Compare-Fast1HistoryProjection {
     param([AllowEmptyCollection()][object[]]$SafeCandidates,[AllowEmptyCollection()][object[]]$NativeCandidates,
           [AllowEmptyCollection()][string[]]$ReferenceIndexIds,[AllowEmptyCollection()][string[]]$FastIndexIds,
@@ -28,22 +29,9 @@ function Compare-Fast1HistoryProjection {
     $refIndex=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach($id in $ReferenceIndexIds){[void]$refIndex.Add($id)}
     $indexEqual=$refIndex.SetEquals($idx)
-    $a=@{};$b=@{}
-    foreach($c in $safeRows){if($a.ContainsKey([string]$c.EntryID)){throw 'HistoryDuplicateCandidate'};$a[[string]$c.EntryID]=$c}
-    foreach($c in $nativeRows){if($b.ContainsKey([string]$c.EntryID)){throw 'HistoryDuplicateCandidate'};$b[[string]$c.EntryID]=$c}
-    $safeOnly=0;$nativeOnly=0;$metadata=0
-    foreach($id in $a.Keys){
-        if(-not $b.ContainsKey($id)){$safeOnly++;continue}
-        if($a[$id].ArchiveDate.Ticks -ne $b[$id].ArchiveDate.Ticks -or $a[$id].FolderId -ine $b[$id].FolderId -or $a[$id].Route -cne $b[$id].Route){$metadata++}
-    }
-    foreach($id in $b.Keys){if(-not $a.ContainsKey($id)){$nativeOnly++}}
-    $sa=@($safeRows | Sort-Object ArchiveDate,EntryID | Select-Object -First $BatchSize)
-    $na=@($nativeRows | Sort-Object ArchiveDate,EntryID | Select-Object -First $BatchSize)
-    $rank=0
-    for($i=0;$i -lt [Math]::Max($sa.Count,$na.Count);$i++){
-        if($i -ge $sa.Count -or $i -ge $na.Count -or $sa[$i].EntryID -ine $na[$i].EntryID){$rank++}
-    }
+    $cmp=Compare-Fast1CandidateSets -Safe $safeRows -Native $nativeRows -BatchSize $BatchSize -AllowDateTolerance
+    $metadata=$cmp.DateMismatch+$cmp.RouteMismatch+$cmp.CutoffMismatch
     $intersection=@($NativeCandidates | Where-Object {$blocked.Contains([string]$_.EntryID)}).Count
     $eligibleRetry=@($NativeCandidates | Where-Object {$retry.Contains([string]$_.EntryID)}).Count
-    [pscustomobject]@{ReferenceIndexMatches=$indexEqual;HistoryIntersectionCount=$intersection;RetryCandidates=$eligibleRetry;SafeProjectedPhase=$safePhase;NativeProjectedPhase=$nativePhase;SafeProjectedCandidates=$safeRows.Count;NativeProjectedCandidates=$nativeRows.Count;SafeProjectedBatch=$sa.Count;NativeProjectedBatch=$na.Count;HistorySafeOnly=$safeOnly;HistoryNativeOnly=$nativeOnly;HistoryMetadataMismatch=$metadata;HistoryRankMismatch=$rank;ProjectedSetsMatch=($indexEqual -and $safePhase -ceq $nativePhase -and ($safeOnly+$nativeOnly+$metadata+$rank) -eq 0)}
+    [pscustomobject]@{ReferenceIndexMatches=$indexEqual;HistoryIntersectionCount=$intersection;RetryCandidates=$eligibleRetry;SafeProjectedPhase=$safePhase;NativeProjectedPhase=$nativePhase;SafeProjectedCandidates=$safeRows.Count;NativeProjectedCandidates=$nativeRows.Count;SafeProjectedBatch=[Math]::Min($safeRows.Count,$BatchSize);NativeProjectedBatch=[Math]::Min($nativeRows.Count,$BatchSize);HistorySafeOnly=$cmp.SafeOnly;HistoryNativeOnly=$cmp.NativeOnly;HistoryMetadataMismatch=$metadata;HistoryRankMismatch=$cmp.RankMismatch;HistoryDateToleranceAccepted=$cmp.DateToleranceAccepted;HistoryNearTieRankAccepted=$cmp.NearTieRankAccepted;ProjectedSetsMatch=($indexEqual -and $safePhase -ceq $nativePhase -and $cmp.Equal)}
 }

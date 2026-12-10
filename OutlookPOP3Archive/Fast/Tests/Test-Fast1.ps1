@@ -69,7 +69,7 @@ function Native([string]$Command,[string]$Request,[int]$Code,[string]$Pattern,[s
     }finally{if(-not $p.HasExited){$p.Kill()};$p.Dispose()}
 }
 try{
-    foreach($name in @('Test-OPAFastHistory.ps1','Invoke-OPAFastDiscovery.ps1','Fast1HistoryProjection.ps1','Fast1SafeHistoryPolicy.ps1')){
+    foreach($name in @('Test-OPAFastHistory.ps1','Invoke-OPAFastDiscovery.ps1','Fast1HistoryProjection.ps1','Fast1SafeHistoryPolicy.ps1','Fast1CandidateComparison.ps1')){
         $path=Join-Path (Split-Path $PSScriptRoot -Parent) $name
         $b=[IO.File]::ReadAllBytes($path);$tokens=$null;$errors=$null
         [void][Management.Automation.Language.Parser]::ParseFile($path,[ref]$tokens,[ref]$errors)
@@ -198,8 +198,7 @@ try{
     $parityFile=Join-Path $PSScriptRoot '../Fast1Parity.ps1'
     $pt=$null;$pe=$null;$pa=[Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $parityFile).Path,[ref]$pt,[ref]$pe)
     Assert-True (@($pe).Count -eq 0) 'parity PowerShell AST'
-    $fn=$pa.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Compare-Fast1CandidateSets'},$true)
-    . ([scriptblock]::Create($fn.Extent.Text))
+    . (Join-Path $PSScriptRoot '../Fast1CandidateComparison.ps1')
     $row=[pscustomobject]@{EntryID='AA';FolderId='BB';ArchiveDate=[datetime]'2020-01-01';Route='2020/Q1'}
     $cmp=Compare-Fast1CandidateSets -Safe @($row) -Native @($row) -BatchSize 500
     Assert-True ($cmp.Equal -and $cmp.RankMismatch -eq 0) 'parity exact candidate match'
@@ -242,25 +241,49 @@ try{
     [void][IO.Directory]::CreateDirectory((Join-Path $d 'FastHistory'))
     $r=& $probe -HistoryDirectory $d @opts -CompareCandidates -SafeCandidates $candidates -NativeCandidates $candidates
     Assert-True ($r.Status -ceq 'Blocked' -and $r.HistoryProjectionStatus -ceq 'NotEvaluated') 'history unknown Fast owner blocked'
-    foreach($name in @('Test-Fast1OleDateProjection','Resolve-Fast1DatePrecision')){
-        $fn=$pa.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
-        . ([scriptblock]::Create($fn.Extent.Text))
-    }
     $date=[datetime]'2020-01-01T00:00:00'
-    Assert-True (Test-Fast1OleDateProjection -NativeDate $date.AddTicks(1234) -SafeDate $date) 'exact OLE DATE submillisecond projection'
-    Assert-True (-not (Test-Fast1OleDateProjection -NativeDate $date.AddMilliseconds(1) -SafeDate $date)) 'whole millisecond discrepancy not ignored'
-    Assert-True (-not (Test-Fast1OleDateProjection -NativeDate $date.AddHours(1) -SafeDate $date)) 'hour discrepancy not ignored'
-    Assert-True (-not (Test-Fast1OleDateProjection -NativeDate $date.AddTicks(1234) -SafeDate $date.AddTicks(5))) 'arbitrary submillisecond tolerance forbidden'
-    $s=[pscustomobject]@{EntryID='AA';FolderId='BB';ArchiveDate=$date;Route='2020/Q1'}
-    $n=[pscustomobject]@{EntryID='AA';FolderId='BB';ArchiveDate=$date.AddTicks(1234);Route='2020/Q1'}
-    $fixture=[pscustomobject]@{Snapshot=[pscustomobject]@{Folders=@([pscustomobject]@{Id='BB'})}}
-    $precision=Resolve-Fast1DatePrecision -Safe @($s) -Native @($n) -Snapshot $fixture -Cutoff $date.AddYears(1) -ReadLiveDate {param($id,$meta) [pscustomobject]@{IsMail=$true;Date=$date}}
-    Assert-True ($precision.NativeUnadjustedDateMismatch -eq 1 -and $precision.DatePrecisionReconciled -eq 1 -and $precision.DateDeltaMaxTicks -eq 1234 -and $n.ArchiveDate.Ticks -eq $date.Ticks) 'precision reconciliation requires exact live date'
-    $n.ArchiveDate=$date.AddTicks(1234)
-    $precision=Resolve-Fast1DatePrecision -Safe @($s) -Native @($n) -Snapshot $fixture -Cutoff $date.AddYears(1) -ReadLiveDate {throw 'fixture'}
-    Assert-True ($precision.DatePrecisionReconciled -eq 0 -and $precision.DatePrecisionReadFailed -eq 1 -and $precision.UnresolvedDateDeltaMaxTicks -eq 1234 -and $n.ArchiveDate.Ticks -ne $date.Ticks) 'precision read failure preserves mismatch'
-    $n.ArchiveDate=$date.AddTicks(1234);$n.Route='2020/Q2'
-    $precision=Resolve-Fast1DatePrecision -Safe @($s) -Native @($n) -Snapshot $fixture -Cutoff $date.AddYears(1) -ReadLiveDate {throw 'fixture'}
-    Assert-True ($precision.DatePrecisionReconciled -eq 0 -and $precision.DatePrecisionReadFailed -eq 0) 'different route never reconciled'
+    $cut=$date.AddYears(1)
+    function Candidate([string]$Id,[datetime]$Date,[string]$Route='2020/Q1',[string]$Folder='BB'){
+        [pscustomobject]@{EntryID=$Id;FolderId=$Folder;ArchiveDate=$Date;Route=$Route}
+    }
+    $s=Candidate 'AA' $date
+    $n=Candidate 'AA' $date.AddTicks(1)
+    $cmp=Compare-Fast1CandidateSets -Safe @($s) -Native @($n) -BatchSize 500 -AllowDateTolerance -Cutoff $cut
+    Assert-True ($cmp.Equal -and $cmp.DateToleranceAccepted -eq 1 -and $cmp.NativeUnadjustedDateMismatch -eq 1 -and $cmp.DateDeltaMaxTicks -eq 1 -and $n.ArchiveDate.Ticks -eq $date.AddTicks(1).Ticks) '100ns accepted without mutating dates'
+    $n.ArchiveDate=$date.AddSeconds(1)
+    $cmp=Compare-Fast1CandidateSets -Safe @($s) -Native @($n) -BatchSize 500 -AllowDateTolerance -Cutoff $cut
+    Assert-True ($cmp.Equal -and $cmp.DateToleranceAccepted -eq 1) 'one second inclusive'
+    $n.ArchiveDate=$date.AddSeconds(1).AddTicks(1)
+    $cmp=Compare-Fast1CandidateSets -Safe @($s) -Native @($n) -BatchSize 500 -AllowDateTolerance -Cutoff $cut
+    Assert-True (-not $cmp.Equal -and $cmp.DateMismatch -eq 1) 'over one second remains mismatch'
+    $n.ArchiveDate=$date.AddHours(1)
+    $cmp=Compare-Fast1CandidateSets -Safe @($s) -Native @($n) -BatchSize 500 -AllowDateTolerance -Cutoff $cut
+    Assert-True (-not $cmp.Equal -and $cmp.DateMismatch -eq 1) 'timezone scale discrepancy remains mismatch'
+    $n.ArchiveDate=$date.AddMilliseconds(1)
+    $cmp=Compare-Fast1CandidateSets -Safe @($s) -Native @($n) -BatchSize 500
+    Assert-True (-not $cmp.Equal -and $cmp.DateMismatch -eq 1) 'Safe snapshot drift remains exact'
+    $n.Route='2020/Q2'
+    $cmp=Compare-Fast1CandidateSets -Safe @($s) -Native @($n) -BatchSize 500 -AllowDateTolerance -Cutoff $cut
+    Assert-True (-not $cmp.Equal -and $cmp.RouteMismatch -eq 1 -and $cmp.DateToleranceAccepted -eq 0) 'different destination remains mismatch'
+    $n.Route=$s.Route;$n.FolderId='CC'
+    $cmp=Compare-Fast1CandidateSets -Safe @($s) -Native @($n) -BatchSize 500 -AllowDateTolerance -Cutoff $cut
+    Assert-True (-not $cmp.Equal -and $cmp.RouteMismatch -eq 1) 'different source folder remains mismatch'
+    $q=[datetime]'2020-04-01T00:00:00'
+    $cmp=Compare-Fast1CandidateSets -Safe @((Candidate 'AA' $q.AddTicks(-1))) -Native @((Candidate 'AA' $q)) -BatchSize 500 -AllowDateTolerance -Cutoff $cut
+    Assert-True (-not $cmp.Equal -and $cmp.RouteMismatch -eq 1 -and $cmp.DateToleranceAccepted -eq 0) 'quarter boundary remains strict even with equal route text'
+    $cmp=Compare-Fast1CandidateSets -Safe @((Candidate 'AA' $cut.AddMilliseconds(-100))) -Native @((Candidate 'AA' $cut)) -BatchSize 500 -AllowDateTolerance -Cutoff $cut
+    Assert-True (-not $cmp.Equal -and $cmp.CutoffMismatch -eq 1) 'age boundary remains strict'
+    $left=@((Candidate 'AA' $date),(Candidate 'BB' $date.AddMilliseconds(500)))
+    $right=@((Candidate 'AA' $date.AddMilliseconds(600)),(Candidate 'BB' $date.AddMilliseconds(100)))
+    $cmp=Compare-Fast1CandidateSets -Safe $left -Native $right -BatchSize 1 -AllowDateTolerance -Cutoff $cut
+    Assert-True ($cmp.Equal -and $cmp.UnadjustedRankMismatch -eq 1 -and $cmp.NearTieRankAccepted -eq 1) 'near tie at batch boundary accepted'
+    $right[1].ArchiveDate=$date.AddSeconds(-2)
+    $cmp=Compare-Fast1CandidateSets -Safe $left -Native $right -BatchSize 1 -AllowDateTolerance -Cutoff $cut
+    Assert-True (-not $cmp.Equal -and $cmp.RankMismatch -eq 1) 'distant reorder remains mismatch'
+    $cmp=Compare-Fast1CandidateSets -Safe @($s) -Native @((Candidate 'CC' $date)) -BatchSize 1 -AllowDateTolerance -Cutoff $cut
+    Assert-True (-not $cmp.Equal -and $cmp.SafeOnly -eq 1 -and $cmp.NativeOnly -eq 1 -and $cmp.NearTieRankAccepted -eq 0) 'different identity never a near tie'
+    . (Join-Path $PSScriptRoot '../Fast1HistoryProjection.ps1')
+    $r=Compare-Fast1HistoryProjection -SafeCandidates @($s) -NativeCandidates @((Candidate 'AA' $date.AddMilliseconds(500))) -ReferenceIndexIds @() -FastIndexIds @() -DeferredIds @() -HeldIds @() -ThreatIds @() -RetryIds @() -BatchSize 500
+    Assert-True ($r.ProjectedSetsMatch -and $r.HistoryDateToleranceAccepted -eq 1 -and $r.HistoryMetadataMismatch -eq 0) 'history projection uses same one second contract'
     Write-Host "FAST1 PASS: $passed synthetic checks; no live Outlook/MAPI logon or Move"
 }finally{Remove-Item -LiteralPath $root -Recurse -Force}

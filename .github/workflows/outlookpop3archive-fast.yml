@@ -12,7 +12,7 @@ permissions:
   contents: read
 env:
   # Update this single build label for every new Fast build; do not append the commit SHA to artifact names.
-  OPA_FAST_BUILD: FAST1f1
+  OPA_FAST_BUILD: FAST1f2
 jobs:
   fast1:
     name: FAST1 ${{ matrix.arch }} build and synthetic checks
@@ -75,7 +75,7 @@ jobs:
           $ErrorActionPreference='Stop'
           New-Item -ItemType Directory -Path _fastartifact | Out-Null
           Copy-Item _fastbuild/Release/OPAFast1Probe.exe _fastartifact/
-          Copy-Item OutlookPOP3Archive/Fast/Invoke-OPAFastDiscovery.ps1,OutlookPOP3Archive/Fast/Test-OPAFastHistory.ps1,OutlookPOP3Archive/Fast/Fast1Parity.ps1,OutlookPOP3Archive/Fast/Fast1HistoryProjection.ps1,OutlookPOP3Archive/Fast/Fast1SafeHistoryPolicy.ps1 _fastartifact/
+          Copy-Item OutlookPOP3Archive/Fast/Invoke-OPAFastDiscovery.ps1,OutlookPOP3Archive/Fast/Test-OPAFastHistory.ps1,OutlookPOP3Archive/Fast/Fast1Parity.ps1,OutlookPOP3Archive/Fast/Fast1HistoryProjection.ps1,OutlookPOP3Archive/Fast/Fast1SafeHistoryPolicy.ps1,OutlookPOP3Archive/Fast/Fast1CandidateComparison.ps1 _fastartifact/
           New-Item -ItemType Directory -Path _fastartifact/SafeReference | Out-Null
           foreach($file in @('SystemFolders.ps1','ArchivePlanner.ps1','ArchiveSelector.ps1','ArchiveGrouping.ps1')){Copy-Item (Join-Path 'OutlookPOP3Archive/Core/Archive' $file) _fastartifact/SafeReference/}
           Copy-Item OutlookPOP3Archive/docs/FAST1-READONLY.md _fastartifact/

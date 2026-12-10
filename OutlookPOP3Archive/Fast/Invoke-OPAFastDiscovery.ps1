@@ -171,7 +171,7 @@ if($CompareSelection){
     $result | Add-Member NoteProperty SafeFirstScanMs $safeMs
     $result | Add-Member NoteProperty NativeProcessMs $nativeMs
     if($null -ne $parityResult){
-        foreach($key in @('SafeFolders','SafeRows','NativeRows','SafeCandidates','NativeCandidates','SafeOnly','NativeOnly','DateMismatch','RouteMismatch','RankMismatch','ExceptionalNativeRows','FolderCountMismatch','SafeStable','RawSelectionParityProven','NativeUnadjustedDateMismatch','DatePrecisionReconciled','DatePrecisionReadFailed','DateDeltaMaxTicks','DateDeltaSubMillisecond','DateDeltaSubSecond','UnresolvedDateDeltaMaxTicks')){
+        foreach($key in @('SafeFolders','SafeRows','NativeRows','SafeCandidates','NativeCandidates','SafeOnly','NativeOnly','DateMismatch','RouteMismatch','RankMismatch','ExceptionalNativeRows','FolderCountMismatch','SafeStable','RawSelectionParityProven','CutoffMismatch','DateToleranceSeconds','NativeUnadjustedDateMismatch','DateToleranceAccepted','DateDeltaMaxTicks','DateDeltaSubMillisecond','DateDeltaSubSecond','UnresolvedDateDeltaMaxTicks','UnadjustedRankMismatch','NearTieRankAccepted')){
             $result | Add-Member NoteProperty $key $parityResult.$key
         }
     }
@@ -182,7 +182,7 @@ if($CompareSelection){
         $result | Add-Member NoteProperty HistoryStatus $(if($null -eq $history){'NotEvaluated'}else{$history.Status})
         if($null -ne $history){
             $result | Add-Member NoteProperty HistoryReason $history.Reason
-            foreach($name in @('SnapshotUnchanged','CheckpointCount','SourceIndexCount','ExclusionCount','HeldCount','DeferredCount','ThreatCount','UnknownEntries','RetryEligibleLedgerIds','RetryCooldownLedgerIds','TerminalDeferredLedgerIds','HistoryProjectionStatus','ReferenceIndexMatches','HistoryIntersectionCount','RetryCandidates','SafeProjectedPhase','NativeProjectedPhase','SafeProjectedCandidates','NativeProjectedCandidates','SafeProjectedBatch','NativeProjectedBatch','HistorySafeOnly','HistoryNativeOnly','HistoryMetadataMismatch','HistoryRankMismatch','ProjectedSetsMatch')){
+            foreach($name in @('SnapshotUnchanged','CheckpointCount','SourceIndexCount','ExclusionCount','HeldCount','DeferredCount','ThreatCount','UnknownEntries','RetryEligibleLedgerIds','RetryCooldownLedgerIds','TerminalDeferredLedgerIds','HistoryProjectionStatus','ReferenceIndexMatches','HistoryIntersectionCount','RetryCandidates','SafeProjectedPhase','NativeProjectedPhase','SafeProjectedCandidates','NativeProjectedCandidates','SafeProjectedBatch','NativeProjectedBatch','HistorySafeOnly','HistoryNativeOnly','HistoryMetadataMismatch','HistoryRankMismatch','HistoryDateToleranceAccepted','HistoryNearTieRankAccepted','ProjectedSetsMatch')){
                 $prop=$history.PSObject.Properties[$name];if($null -ne $prop){$result | Add-Member NoteProperty $name $prop.Value}
             }
         }

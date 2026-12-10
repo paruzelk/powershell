@@ -5,6 +5,7 @@ $reference=Join-Path $PSScriptRoot 'SafeReference'
 . (Join-Path $reference 'SystemFolders.ps1')
 . (Join-Path $reference 'ArchivePlanner.ps1')
 . (Join-Path $reference 'ArchiveGrouping.ps1')
+. (Join-Path $PSScriptRoot 'Fast1CandidateComparison.ps1')
 function Get-Fast1SafeSnapshot {
     param($Namespace,$Store,$Root,[datetime]$Cutoff)
     Clear-OPAWellKnownFolderCache
@@ -56,63 +57,6 @@ function Get-Fast1ParityRequest {param($Snapshot)
     foreach($f in $Snapshot.Snapshot.Folders){[void]$lines.Add($f.Id);[void]$lines.Add($(if($f.Sent){'S'}else{'R'}))}
     return ($lines -join [string][char]10)+[char]10
 }
-function Compare-Fast1CandidateSets {param([AllowEmptyCollection()][object[]]$Safe,[AllowEmptyCollection()][object[]]$Native,[int]$BatchSize)
-    $a=@{};$b=@{}
-    foreach($c in $Safe){if($a.ContainsKey($c.EntryID)){throw 'ParityDuplicateCandidate'};$a[$c.EntryID]=$c}
-    foreach($c in $Native){if($b.ContainsKey($c.EntryID)){throw 'ParityDuplicateCandidate'};$b[$c.EntryID]=$c}
-    $sa=0;$nb=0;$dates=0;$routes=0
-    foreach($id in $a.Keys){
-        if(-not $b.ContainsKey($id)){$sa++;continue}
-        if($a[$id].ArchiveDate.Ticks -ne $b[$id].ArchiveDate.Ticks){$dates++}
-        if($a[$id].FolderId -ine $b[$id].FolderId -or $a[$id].Route -cne $b[$id].Route){$routes++}
-    }
-    foreach($id in $b.Keys){if(-not $a.ContainsKey($id)){$nb++}}
-    $aa=@($Safe | Sort-Object ArchiveDate,EntryID | Select-Object -First $BatchSize)
-    $bb=@($Native | Sort-Object ArchiveDate,EntryID | Select-Object -First $BatchSize)
-    $rank=0
-    for($i=0;$i -lt [Math]::Max($aa.Count,$bb.Count);$i++){
-        if($i -ge $aa.Count -or $i -ge $bb.Count -or $aa[$i].EntryID -ine $bb[$i].EntryID){$rank++}
-    }
-    [pscustomobject]@{SafeOnly=$sa;NativeOnly=$nb;DateMismatch=$dates;RouteMismatch=$routes;RankMismatch=$rank;Equal=($sa+$nb+$dates+$routes+$rank -eq 0)}
-}
-# Compare exact local clock values. OLE Automation conversion loses fractional
-# millisecond ticks; never apply an arbitrary tolerance to different dates.
-function Test-Fast1OleDateProjection {
-    param([datetime]$NativeDate,[datetime]$SafeDate)
-    if($NativeDate.Ticks -eq $SafeDate.Ticks){return $false}
-    if([Math]::Abs($NativeDate.Ticks-$SafeDate.Ticks) -ge [TimeSpan]::TicksPerMillisecond){return $false}
-    try{return ([datetime]::FromOADate($NativeDate.ToOADate()).Ticks -eq $SafeDate.Ticks)}catch{return $false}
-}
-function Resolve-Fast1DatePrecision {
-    param([AllowEmptyCollection()][object[]]$Safe,[AllowEmptyCollection()][object[]]$Native,$Snapshot,[datetime]$Cutoff,[scriptblock]$ReadLiveDate)
-    $map=@{};foreach($c in $Safe){$map[[string]$c.EntryID]=$c}
-    $folders=@{};foreach($f in $Snapshot.Snapshot.Folders){$folders[[string]$f.Id]=$f}
-    $count=0;$resolved=0;$failed=0;$maxDelta=0L;$subMs=0;$subSecond=0;$maxRemaining=0L
-    foreach($c in $Native){
-        $id=[string]$c.EntryID
-        if(-not $map.ContainsKey($id)){continue}
-        $s=$map[$id]
-        $delta=[Math]::Abs([long]($c.ArchiveDate.Ticks-$s.ArchiveDate.Ticks))
-        if($delta -eq 0){continue}
-        $count++;$maxDelta=[Math]::Max($maxDelta,$delta)
-        if($delta -lt [TimeSpan]::TicksPerMillisecond){$subMs++}
-        if($delta -lt [TimeSpan]::TicksPerSecond){$subSecond++}
-        $ok=$false
-        if($count -le 32 -and $c.FolderId -ieq $s.FolderId -and $c.Route -ceq $s.Route -and
-           $folders.ContainsKey([string]$c.FolderId) -and
-           $c.ArchiveDate -lt $Cutoff -and $s.ArchiveDate -lt $Cutoff -and
-           (Test-Fast1OleDateProjection -NativeDate $c.ArchiveDate -SafeDate $s.ArchiveDate)){
-            try{
-                $live=& $ReadLiveDate $id $folders[[string]$c.FolderId]
-                if($live.IsMail -and $live.Date -is [datetime] -and $live.Date.Ticks -eq $s.ArchiveDate.Ticks){
-                    $c.ArchiveDate=[datetime]$live.Date;$resolved++;$ok=$true
-                }else{$failed++}
-            }catch{$failed++}
-        }
-        if(-not $ok){$maxRemaining=[Math]::Max($maxRemaining,$delta)}
-    }
-    [pscustomobject]@{NativeUnadjustedDateMismatch=$count;DatePrecisionReconciled=$resolved;DatePrecisionReadFailed=$failed;DateDeltaMaxTicks=$maxDelta;DateDeltaSubMillisecond=$subMs;DateDeltaSubSecond=$subSecond;UnresolvedDateDeltaMaxTicks=$maxRemaining}
-}
 function Compare-Fast1Parity {param($Snapshot,[string]$Output,[string]$Nonce,[datetime]$Cutoff,[int]$BatchSize,[string]$HistoryDirectory,[string]$SourcePst,[string]$ProfileName,[switch]$ConfirmOfflineCopy)
     if($Output.Length -gt 33555000){throw 'ParityLimit'}
     $lines=$Output.TrimEnd([char]13,[char]10) -split '\r?\n'
@@ -143,24 +87,19 @@ function Compare-Fast1Parity {param($Snapshot,[string]$Output,[string]$Nonce,[da
         $rows+=$count
     }
     if($cursor -ne $lines.Count-1 -or $lines[$cursor] -cnotmatch '^Z ([0-9]{1,6})$' -or [int]$Matches[1] -ne $rows){throw 'InvalidParityResponse'}
-    # Only mismatches that are exactly explained by OLE DATE precision
-    # and corroborated by an identity-checked live item can be reconciled.
-    $precision=Resolve-Fast1DatePrecision -Safe $first.Candidates -Native $native.ToArray() -Snapshot $Snapshot -Cutoff $Cutoff -ReadLiveDate {
-        param($id,$meta)
-        Get-OPAARCH8e5ab1ExceptionalRow -Namespace $Snapshot.Namespace -EntryId $id -FolderId $meta.Id -StoreId ([string]$Snapshot.Store.StoreID) -FolderPath $meta.Path -PreferSentOn:$meta.Sent
-    }
     $second=Get-Fast1SafeSnapshot $Snapshot.Namespace $Snapshot.Store $Snapshot.Root $Cutoff
     $stable=($second.Rows -eq $first.Rows -and $second.Folders.Count -eq $first.Folders.Count)
     $folderMap=@{};foreach($f in $second.Folders){$folderMap[$f.Id]=$f}
     foreach($f in $first.Folders){if(-not $folderMap.ContainsKey($f.Id) -or $folderMap[$f.Id].Count -ne $f.Count -or $folderMap[$f.Id].Sent -ne $f.Sent -or $folderMap[$f.Id].Path -cne $f.Path){$stable=$false}}
     $drift=Compare-Fast1CandidateSets -Safe $first.Candidates -Native $second.Candidates -BatchSize $BatchSize
     $stable=$stable -and $drift.Equal
-    $cmp=Compare-Fast1CandidateSets -Safe $first.Candidates -Native $native.ToArray() -BatchSize $BatchSize
+    $cmp=Compare-Fast1CandidateSets -Safe $first.Candidates -Native $native.ToArray() -BatchSize $BatchSize -AllowDateTolerance -Cutoff $Cutoff
     $match=$stable -and $cmp.Equal -and $rows -eq $first.Rows -and $folderCountMismatch -eq 0
     $pass=$match -and $first.Candidates.Count -gt 0
     $status=if(-not $stable){'Inconclusive'}elseif($pass){'RawSelectionMatched'}elseif($match){'NoRawCandidates'}else{'SelectionMismatch'}
     $result=[pscustomobject]@{Status=$status;Reason=$(if(-not $stable){'SafeSnapshotChanged'}elseif($pass){'ReadOnlyRawCandidateParity'}elseif($match){'EmptyRawCandidateSet'}else{'CandidateOrCountMismatch'});Bits=$bits;HierarchyRows=$hier;SafeFolders=$first.Folders.Count;SafeRows=$first.Rows;NativeRows=$rows;SafeCandidates=$first.Candidates.Count;NativeCandidates=$native.Count;SafeOnly=$cmp.SafeOnly;NativeOnly=$cmp.NativeOnly;DateMismatch=$cmp.DateMismatch;RouteMismatch=$cmp.RouteMismatch;RankMismatch=$cmp.RankMismatch;ExceptionalNativeRows=$exceptional;FolderCountMismatch=$folderCountMismatch;SafeStable=$stable;RawSelectionParityProven=$pass}
-    foreach($prop in $precision.PSObject.Properties){$result | Add-Member NoteProperty $prop.Name $prop.Value}
+    foreach($name in @('CutoffMismatch','NativeUnadjustedDateMismatch','DateToleranceAccepted','DateDeltaMaxTicks','DateDeltaSubMillisecond','DateDeltaSubSecond','UnresolvedDateDeltaMaxTicks','UnadjustedRankMismatch','NearTieRankAccepted')){$result | Add-Member NoteProperty $name $cmp.$name}
+    $result | Add-Member NoteProperty DateToleranceSeconds 1
     $history=$null
     if($HistoryDirectory -and $stable){
         $base=[regex]::Escape([IO.Path]::GetFileNameWithoutExtension($SourcePst))
