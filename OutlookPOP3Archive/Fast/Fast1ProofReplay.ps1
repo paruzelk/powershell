@@ -1,7 +1,12 @@
 ﻿# FAST1g offline evidence audit. No Outlook, PST open, cache writes, or writer.
 function Get-Fast1gEntryCategory {
     param([string]$Name,[bool]$Directory)
-    if($Directory){return 'UnclassifiedDirectory'}
+    if($Directory){
+        if($Name -cmatch '^ARCH7d-run-[a-f0-9]{32}$'){return 'AuxiliarySupervisorRun'}
+        return 'UnclassifiedDirectory'
+    }
+    if($Name -ceq 'ARCH7d.supervisor.lease'){return 'SupervisorLease'}
+    if($Name -cmatch '^ARCH8c6-recheck-[a-f0-9]{32}\.jsonl$'){return 'AuxiliaryHeldReview'}
     if($Name -ceq 'DuplicateIndex.ARCH8e4b.cache.bin'){return 'DerivedIndexCache'}
     if($Name -cmatch '^ARCH8e3-proof-(Deferred|Held)-\d{8}-\d{6}-[a-f0-9]{8}\.cache$'){return 'DerivedProofMemo'}
     if($Name -cmatch '^[a-f0-9]{32}\.(stdout|stderr)\.log$'){return 'AuxiliaryWorkerLog'}
