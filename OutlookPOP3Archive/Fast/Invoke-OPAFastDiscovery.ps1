@@ -8,6 +8,9 @@ param(
     [Parameter(Mandatory=$true)][switch]$ConfirmTestDiscovery,
     [ValidateRange(5,120)][int]$TimeoutSeconds=45,
     [switch]$CompareSelection,
+    [switch]$ProbeTransferPair,
+    [string]$DestinationPst,
+    [string[]]$DestinationFolderSegments=@(),
     [ValidateRange(1,120)][int]$OlderThanMonths=12,
     [ValidateRange(1,500)][int]$BatchSize=500,
     [string]$HistoryDirectory,
@@ -32,8 +35,8 @@ function ConvertFrom-OPAFast1NativeFailure {
         $r.Reason='InvalidHelperFailureResponse';return $r
     }
     $responseNonce=$Matches[1];$stage=$Matches[2];$hrText=$Matches[3]
-    $early=@('Arguments','InputMode','Protocol','Version','Nonce','Number','Process','Hex','TrailingInput','ProfileEncoding','FolderRequest')
-    $late=@('ProcessIdentity','ProcessImage','ProcessOwner','Token','ProcessSession','ProcessStartMismatch','ProcessQuery','BitnessMismatch','SystemMapiPath','SystemMapiLoad','SystemMapiExport','Initialize','LogonExport','IndependentLogon','Session','ProfileTable','ProfileColumns','ProfileRows','ProfileRow','ProfileNameEncoding','ProfileMismatch','StoresTable','StoreColumns','StoreRows','StoreLimit','StoreRow','EntryId','CompareStore','StoreNotUnique','OpenStore','RootProperty','RootId','CompareRoot','RootMismatch','OpenRoot','RootType','Hierarchy','FolderColumns','FolderRows','FolderLimit','FolderRow','ParityEntryId','ParityOpenFolder','ParityContents','ParityColumns','ParityCount','ParityRows','ParityRow','ParityLimit','ParityFolderIdentity','ParityHierarchyId','ParityHierarchyDuplicate','ParityFolderCompare','ParityFolderMissing','ParityFolderAmbiguous','ParityFolderReuse','ParityCompareLimit','ParityFolderSelfTest','ParityRequestedOpen','ParityParentOpen','ParityFolderType','ParityFolderProps','ParityCanonicalId','ParityRecordKey','ParityFolderStore','ParityCanonicalMismatch','ParityParentId','ParityParentCycle','ParityParentLimit')
+    $early=@('Arguments','InputMode','Protocol','Version','Nonce','Number','Process','Hex','TrailingInput','ProfileEncoding','FolderRequest','PairRequest')
+    $late=@('ProcessIdentity','ProcessImage','ProcessOwner','Token','ProcessSession','ProcessStartMismatch','ProcessQuery','BitnessMismatch','SystemMapiPath','SystemMapiLoad','SystemMapiExport','Initialize','LogonExport','IndependentLogon','Session','ProfileTable','ProfileColumns','ProfileRows','ProfileRow','ProfileNameEncoding','ProfileMismatch','StoresTable','StoreColumns','StoreRows','StoreLimit','StoreRow','EntryId','CompareStore','StoreNotUnique','OpenStore','RootProperty','RootId','CompareRoot','RootMismatch','OpenRoot','RootType','Hierarchy','FolderColumns','FolderRows','FolderLimit','FolderRow','ParityEntryId','ParityOpenFolder','ParityContents','ParityColumns','ParityCount','ParityRows','ParityRow','ParityLimit','ParityFolderIdentity','ParityHierarchyId','ParityHierarchyDuplicate','ParityFolderCompare','ParityFolderMissing','ParityFolderAmbiguous','ParityFolderReuse','ParityCompareLimit','ParityFolderSelfTest','ParityRequestedOpen','ParityParentOpen','ParityFolderType','ParityFolderProps','ParityCanonicalId','ParityRecordKey','ParityFolderStore','ParityCanonicalMismatch','ParityParentId','ParityParentCycle','ParityParentLimit','PairStoreIdentity','PairRowIdentity','PairKeyType','PairContents','PairColumns','PairCount','PairRows','PairLimit','PairSelfTest')
     $correlated=$responseNonce -ceq $ExpectedNonce
     if(($responseNonce -ceq '-' -and $stage -cnotin $early) -or
        ($responseNonce -cne '-' -and (-not $correlated -or $stage -cnotin $late))){
@@ -92,10 +95,11 @@ function Get-Context {
 }
 $status='Blocked';$reason='Input';$folders=0;$bits=0;$proc=$null;$outTask=$null;$errTask=$null
 $nativeExit=$null;$nativeStage=$null;$nativeHr=$null;$nativeCorrelated=$false
-$parityResult=$null;$paritySession=$null;$safeMs=0;$nativeMs=0;$cutoff=(Get-Date).AddMonths(-$OlderThanMonths)
+$pairResult=$null;$pairContext=$null;$parityResult=$null;$paritySession=$null;$safeMs=0;$nativeMs=0;$cutoff=(Get-Date).AddMonths(-$OlderThanMonths)
 try{
     if(-not $ConfirmTestDiscovery -or -not $ProfileName.Trim()){throw 'ExplicitTestDiscoveryRequired'}
     if(($HistoryDirectory -and (-not $CompareSelection -or -not $ConfirmOfflineCopy)) -or ($ConfirmOfflineCopy -and -not $HistoryDirectory)){throw 'ExplicitOfflineScopeRequired'}
+    if(($ProbeTransferPair -and ($CompareSelection -or $HistoryDirectory -or $ConfirmOfflineCopy)) -or (-not $ProbeTransferPair -and ($DestinationPst -or $DestinationFolderSegments.Count -gt 0))){throw 'PairModeConflict'}
     $source=Assert-LocalFile $SourcePst '.pst'
     $exe=Assert-LocalFile $HelperPath '.exe'
     # Hold the exact executable read-only without write/delete sharing through launch and completion.
@@ -105,6 +109,7 @@ try{
         try{$digest=[BitConverter]::ToString($sha.ComputeHash($binary)).Replace('-','')}finally{$sha.Dispose()}
         if($digest -ine $HelperSha256){throw 'HelperHashMismatch'}
         $ctx=Get-Context
+        if($ProbeTransferPair){. (Join-Path $PSScriptRoot 'Fast2bPair.ps1');$pairContext=Get-Fast2bPairContext -Context $ctx -SourcePst $source -DestinationPst $DestinationPst -DestinationFolderSegments $DestinationFolderSegments}
         if($CompareSelection){
             . (Join-Path $PSScriptRoot 'Fast1Parity.ps1')
             $paritySession=Get-Fast1ParityContext -Context $ctx -Cutoff $cutoff -SourcePst $source
@@ -113,9 +118,10 @@ try{
         $nonce=[guid]::NewGuid().ToString('N')
         $request=(@('OPA-FAST1/3',$nonce,[string]$ctx.Pid,[string]$ctx.Start,$ctx.Store,$ctx.Root,$ctx.ProfileHex) -join [string][char]10)+[char]10
         if($CompareSelection){$request+=(Get-Fast1ParityRequest -Snapshot $paritySession)}
+        if($ProbeTransferPair){$request+=(@($pairContext.SourceFolder,$pairContext.DestinationStore,$pairContext.DestinationRoot,$pairContext.DestinationFolder) -join [string][char]10)+[char]10}
         $timer=[Diagnostics.Stopwatch]::StartNew()
         $psi=[Diagnostics.ProcessStartInfo]::new()
-        $psi.FileName=$exe;$psi.Arguments=if($CompareSelection){'--parity'}else{'--probe'};$psi.WorkingDirectory=[IO.Path]::GetDirectoryName($exe)
+        $psi.FileName=$exe;$psi.Arguments=if($ProbeTransferPair){'--pair-keys'}elseif($CompareSelection){'--parity'}else{'--probe'};$psi.WorkingDirectory=[IO.Path]::GetDirectoryName($exe)
         $psi.UseShellExecute=$false;$psi.CreateNoWindow=$true;$psi.RedirectStandardInput=$true;$psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true
         $proc=[Diagnostics.Process]::new();$proc.StartInfo=$psi
         if(-not $proc.Start()){throw 'HelperStartFailed'}
@@ -137,7 +143,9 @@ try{
             throw $failure.Reason
         }
         if($errTask.Result.Length -gt 0){throw 'InvalidHelperOutput'}
-        if($CompareSelection){
+        if($ProbeTransferPair){
+            $pairResult=ConvertFrom-Fast2bPairReport -Output $rawOutput -Nonce $nonce;$bits=$pairResult.Bits;$nativeCorrelated=$true
+        }elseif($CompareSelection){
             $parityResult=Compare-Fast1Parity -Snapshot $paritySession -Output $rawOutput -Nonce $nonce -Cutoff $cutoff -BatchSize $BatchSize -HistoryDirectory $HistoryDirectory -SourcePst $source -ProfileName $ProfileName -ConfirmOfflineCopy:$ConfirmOfflineCopy
             $bits=$parityResult.Bits;$folders=$parityResult.HierarchyRows;$nativeCorrelated=$true
         }else{
@@ -149,7 +157,11 @@ try{
         if($folders -gt 100000){throw 'FolderLimit'}
         $after=Get-Context
         if($after.Pid -ne $ctx.Pid -or $after.Start -ne $ctx.Start -or $after.Store -ine $ctx.Store -or $after.Root -ine $ctx.Root -or $after.ProfileHex -cne $ctx.ProfileHex){throw 'ContextChanged'}
-        if($CompareSelection){$status=$parityResult.Status;$reason=$parityResult.Reason}else{$status='MatchedStoreRoot';$reason='ReadOnlyHierarchyObserved'}
+        if($ProbeTransferPair){
+            $afterPair=Get-Fast2bPairContext -Context $after -SourcePst $source -DestinationPst $DestinationPst -DestinationFolderSegments $DestinationFolderSegments
+            foreach($key in @('SourceFolder','DestinationStore','DestinationRoot','DestinationFolder')){if($afterPair.$key -ine $pairContext.$key){throw 'PairContextChanged'}}
+            $status='PairKeysObserved';$reason='ReadOnlyPairIdentityAndKeys'
+        }elseif($CompareSelection){$status=$parityResult.Status;$reason=$parityResult.Reason}else{$status='MatchedStoreRoot';$reason='ReadOnlyHierarchyObserved'}
     }finally{$binary.Dispose()}
 }catch{
     $reason='DiscoveryFailed'
@@ -190,5 +202,15 @@ if($CompareSelection){
         $result | Add-Member NoteProperty FullProofReplayPerformed $false
         $result | Add-Member NoteProperty SafeRetrySelectorReplayed $false
     }
+}
+if($ProbeTransferPair){
+    $result.Schema='OPA.Fast2b.Pair.1'
+    $result.NativeProfileMatched=($status -ceq 'PairKeysObserved' -and $nativeCorrelated)
+    $result | Add-Member NoteProperty NativeProcessMs $nativeMs
+    $result | Add-Member NoteProperty SourceDestinationIdentityObserved ($status -ceq 'PairKeysObserved')
+    $result | Add-Member NoteProperty CrossStoreMoveCorrelationProven $false
+    $result | Add-Member NoteProperty PlannedRouteVerified $false
+    $result | Add-Member NoteProperty PersistentLegacyWriterFenceProven $false
+    if($status -ceq 'PairKeysObserved'){foreach($prop in $pairResult.PSObject.Properties){if($prop.Name -cne 'Bits'){$result | Add-Member NoteProperty $prop.Name $prop.Value}}}
 }
 $result

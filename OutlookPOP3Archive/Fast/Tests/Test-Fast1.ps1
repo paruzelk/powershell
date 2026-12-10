@@ -69,7 +69,7 @@ function Native([string]$Command,[string]$Request,[int]$Code,[string]$Pattern,[s
     }finally{if(-not $p.HasExited){$p.Kill()};$p.Dispose()}
 }
 try{
-    foreach($name in @('Test-OPAFastHistory.ps1','Invoke-OPAFastDiscovery.ps1','Fast1HistoryProjection.ps1','Fast1SafeHistoryPolicy.ps1','Fast1CandidateComparison.ps1','Fast1OriginalProofReaders.ps1','Fast1ProofReplay.ps1','Tests/Fast1gLeaseFixture.ps1')){
+    foreach($name in @('Test-OPAFastHistory.ps1','Invoke-OPAFastDiscovery.ps1','Fast1HistoryProjection.ps1','Fast1SafeHistoryPolicy.ps1','Fast1CandidateComparison.ps1','Fast1OriginalProofReaders.ps1','Fast1ProofReplay.ps1','Tests/Fast1gLeaseFixture.ps1','Fast2bPair.ps1')){
         $path=Join-Path (Split-Path $PSScriptRoot -Parent) $name
         $b=[IO.File]::ReadAllBytes($path);$tokens=$null;$errors=$null
         [void][Management.Automation.Language.Parser]::ParseFile($path,[ref]$tokens,[ref]$errors)
@@ -330,5 +330,18 @@ try{
     . (Join-Path $PSScriptRoot 'Fast1gLeaseFixture.ps1')
     $r=Test-Fast1gLeaseFixture -FixtureDirectory (New-Fixture 'lease')
     Assert-True ($r.ConcurrentSafeLeaseDenied -and $r.LeaseReopenAfterRelease -and -not $r.PersistentLegacyWriterFenceProven -and -not $r.WriterPermit) 'shared lease fixture denies concurrent open not persistent fence'
+    # FAST2b pair protocol checks; synthetic only, no real store.
+    Native '--selftest-pair-keys' $req 0 ('^OPA-FAST1/3 '+$nonce+' PairKeyTests '+$ExpectedBits+' 4$') 'native pair key uniqueness and missing key cases'
+    $pairReq=$req+("AA"+[char]10+"BB"+[char]10+"CC"+[char]10+"DD"+[char]10)
+    Native '--validate-pair-request' $pairReq 0 ('^OPA-FAST1/3 '+$nonce+' ValidPairRequest '+$ExpectedBits+'$') 'native pair request'
+    Native '--validate-pair-request' ($req+"AA"+[char]10) 2 '^OPA-FAST1/3 - Blocked (Protocol|Hex) [0-9]+$' 'native truncated pair request'
+    . (Join-Path $PSScriptRoot '../Fast2bPair.ps1')
+    $report="OPA-FAST1/3 $nonce PairKeys $ExpectedBits 10 20 1 2 1 2 0 0 0 0 3 1"
+    $r=ConvertFrom-Fast2bPairReport -Output $report -Nonce $nonce
+    Assert-True ($r.SourceRows -eq 10 -and $r.DestinationRows -eq 20 -and $r.SharedDistinctSearchKeys -eq 3) 'pair report correlated counts'
+    $rejected=$false;try{ConvertFrom-Fast2bPairReport -Output ($report -replace ' 3 1$',' 9 1') -Nonce $nonce | Out-Null}catch{$rejected=$true}
+    Assert-True $rejected 'pair report impossible intersection rejected'
+    $rejected=$false;try{ConvertFrom-Fast2bPairReport -Output $report -Nonce ('f'*32) | Out-Null}catch{$rejected=$true}
+    Assert-True $rejected 'pair report wrong nonce rejected'
     Write-Host "FAST1 PASS: $passed synthetic checks; no live Outlook/MAPI logon or Move"
 }finally{Remove-Item -LiteralPath $root -Recurse -Force}

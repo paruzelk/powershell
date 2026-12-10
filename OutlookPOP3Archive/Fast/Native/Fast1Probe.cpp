@@ -108,8 +108,8 @@ std::wstring decodeProfile(const std::string& text){
     return name;
 }
 struct FolderRequest {std::vector<BYTE> id; bool sent;};
-struct Request {std::string nonce; DWORD pid; uint64_t start; std::vector<BYTE> store,root; std::wstring profile; std::vector<FolderRequest> folders;};
-Request parse(std::istream& in,bool parity=false) {
+struct Request {std::string nonce; DWORD pid; uint64_t start; std::vector<BYTE> store,root; std::wstring profile; std::vector<FolderRequest> folders; std::vector<BYTE> pairSourceFolder,pairDestinationStore,pairDestinationRoot,pairDestinationFolder;};
+Request parse(std::istream& in,bool parity=false,bool pair=false) {
     // Windows PowerShell's redirected stdin StreamWriter may emit a UTF-8 BOM.
     // Accept one exact preamble only before the protocol header; payload stays ASCII.
     if(in.peek()==0xef){
@@ -129,8 +129,13 @@ Request parse(std::istream& in,bool parity=false) {
             folders.push_back({std::move(id),mode=="S"});
         }
     }
+    std::vector<BYTE> sf,ds,dr,df;
+    if(pair){
+        sf=hex(line(in,8192));ds=hex(line(in,8192));dr=hex(line(in,8192));df=hex(line(in,8192));
+        if(ds==store)throw Failure{"PairRequest",E_INVALIDARG};
+    }
     if(in.peek()!=std::char_traits<char>::eof())throw Failure{"TrailingInput",E_INVALIDARG};
-    return {nonce,static_cast<DWORD>(pid),start,std::move(store),std::move(root),std::move(profile),std::move(folders)};
+    return {nonce,static_cast<DWORD>(pid),start,std::move(store),std::move(root),std::move(profile),std::move(folders),std::move(sf),std::move(ds),std::move(dr),std::move(df)};
 }
 std::vector<BYTE> tokenUser(HANDLE process) {
     HANDLE raw=nullptr;if(!OpenProcessToken(process,TOKEN_QUERY,&raw))throw Failure{"Token",E_ACCESSDENIED};
@@ -349,7 +354,116 @@ void readParityFolder(SystemMapi& api,IMAPIFolder* folder,bool sent,size_t index
     }
     check(table->GetRowCount(0,&after),"ParityCount");if(visited!=before||after!=before)throw Failure{"ParityCount",E_FAIL};
 }
-ULONG discover(const Request& r,std::ostringstream* parity=nullptr){
+// FAST2b: metadata-only pair scan. Keys stay in native memory; no writer API.
+struct KeyStats{
+    ULONG rows=0,searchMissing=0,recordMissing=0,searchDuplicates=0,recordDuplicates=0;
+    std::set<FolderId> entries,search,record;
+    void add(const FolderId& entry,const FolderId& sk,const FolderId& rk){
+        if(entry.empty()||!entries.insert(entry).second)throw Failure{"PairRowIdentity",E_FAIL};
+        ++rows;
+        if(sk.empty())++searchMissing;else if(!search.insert(sk).second)++searchDuplicates;
+        if(rk.empty())++recordMissing;else if(!record.insert(rk).second)++recordDuplicates;
+    }
+};
+FolderId optionalPairKey(const SPropValue& p,ULONG tag){
+    if(p.ulPropTag==PROP_TAG(PT_ERROR,PROP_ID(tag)))return {};
+    if(p.ulPropTag!=tag)throw Failure{"PairKeyType",E_FAIL};
+    if(!p.Value.bin.cb)return {};
+    return binaryId(p,tag,"PairKeyType");
+}
+KeyStats scanPairKeys(SystemMapi& api,IMAPIFolder* folder){
+    LPMAPITABLE raw=nullptr;auto hr=folder->GetContentsTable(0,&raw);
+    Ptr<IMAPITable> table(raw);check(hr,"PairContents");if(!table)throw Failure{"PairContents",E_FAIL};
+    SizedSPropTagArray(3,cols)={3,{PR_ENTRYID,PR_SEARCH_KEY,PR_RECORD_KEY}};
+    check(table->SetColumns(reinterpret_cast<LPSPropTagArray>(&cols),0),"PairColumns");
+    ULONG before=0,after=0;check(table->GetRowCount(0,&before),"PairCount");
+    if(before>250000)throw Failure{"PairLimit",E_FAIL};
+    KeyStats stats;size_t bytes=0;
+    for(;;){
+        Rows rows(api);check(table->QueryRows(256,0,&rows.p),"PairRows");
+        if(!rows.p||rows.p->cRows>256)throw Failure{"PairRows",E_FAIL};
+        if(!rows.p->cRows)break;
+        for(ULONG i=0;i<rows.p->cRows;++i){
+            auto& row=rows.p->aRow[i];if(row.cValues!=3||!row.lpProps)throw Failure{"PairRows",E_FAIL};
+            auto id=binaryId(row.lpProps[0],PR_ENTRYID,"PairRowIdentity");
+            auto sk=optionalPairKey(row.lpProps[1],PR_SEARCH_KEY);
+            auto rk=optionalPairKey(row.lpProps[2],PR_RECORD_KEY);
+            bytes+=id.size()+sk.size()+rk.size();if(bytes>64*1024*1024)throw Failure{"PairLimit",E_FAIL};
+            stats.add(id,sk,rk);if(stats.rows>before)throw Failure{"PairCount",E_FAIL};
+        }
+    }
+    check(table->GetRowCount(0,&after),"PairCount");
+    if(after!=before||stats.rows!=before)throw Failure{"PairCount",E_FAIL};
+    return stats;
+}
+ULONG intersectionCount(const std::set<FolderId>& a,const std::set<FolderId>& b){
+    ULONG n=0;for(const auto& k:a)if(b.count(k))++n;return n;
+}
+Ptr<IMsgStore> openPairStore(SystemMapi& api,IMAPISession* session,const FolderId& expected){
+    LPMAPITABLE raw=nullptr;auto hr=session->GetMsgStoresTable(0,&raw);
+    Ptr<IMAPITable> table(raw);check(hr,"StoresTable");if(!table)throw Failure{"StoresTable",E_FAIL};
+    SizedSPropTagArray(1,cols)={1,{PR_ENTRYID}};
+    check(table->SetColumns(reinterpret_cast<LPSPropTagArray>(&cols),0),"StoreColumns");
+    FolderId matched;ULONG matches=0,total=0;
+    for(;;){
+        Rows rows(api);check(table->QueryRows(128,0,&rows.p),"StoreRows");
+        if(!rows.p||rows.p->cRows>128||total+rows.p->cRows>4096)throw Failure{"StoreRows",E_FAIL};
+        if(!rows.p->cRows)break;total+=rows.p->cRows;
+        for(ULONG i=0;i<rows.p->cRows;++i){
+            auto& row=rows.p->aRow[i];if(row.cValues!=1||!row.lpProps||row.lpProps[0].ulPropTag!=PR_ENTRYID)throw Failure{"StoreRow",E_FAIL};
+            if(equal(session,expected,row.lpProps[0].Value.bin)){
+                ++matches;matched=binaryId(row.lpProps[0],PR_ENTRYID,"PairStoreIdentity");
+            }
+        }
+    }
+    if(matches!=1)throw Failure{"StoreNotUnique",E_FAIL};
+    LPMDB rawStore=nullptr;hr=session->OpenMsgStore(0,static_cast<ULONG>(matched.size()),reinterpret_cast<LPENTRYID>(matched.data()),nullptr,MDB_NO_DIALOG|MDB_NO_MAIL,&rawStore);
+    Ptr<IMsgStore> store(rawStore);check(hr,"OpenStore");if(!store)throw Failure{"OpenStore",E_FAIL};return store;
+}
+Ptr<IUnknown> openPairFolder(SystemMapi& api,IMAPISession* session,IMsgStore* store,const FolderId& storeId,const FolderId& expectedRoot,const FolderId& folderId){
+    SizedSPropTagArray(1,tags)={1,{PR_IPM_SUBTREE_ENTRYID}};ULONG count=0;Props rootProp(api);
+    check(store->GetProps(reinterpret_cast<LPSPropTagArray>(&tags),0,&count,&rootProp.p),"RootProperty");
+    if(count!=1||!rootProp.p)throw Failure{"RootProperty",E_FAIL};
+    auto actualRoot=binaryId(rootProp.p[0],PR_IPM_SUBTREE_ENTRYID,"RootId");
+    if(!compareFolderIds(store,expectedRoot,actualRoot))throw Failure{"RootMismatch",E_FAIL};
+    auto root=openParityFolder(store,actualRoot,"OpenRoot");
+    auto ri=inspectParityFolder(api,session,store,static_cast<IMAPIFolder*>(root.get()),actualRoot,storeId,{},true);
+    auto opened=openParityFolder(store,folderId,"ParityRequestedOpen");
+    auto identity=inspectParityFolder(api,session,store,static_cast<IMAPIFolder*>(opened.get()),folderId,storeId,ri.key);
+    verifyParityAncestry(identity,ri.key,[&](const FolderId& parentId){
+        auto parent=openParityFolder(store,parentId,"ParityParentOpen");
+        return inspectParityFolder(api,session,store,static_cast<IMAPIFolder*>(parent.get()),parentId,storeId,ri.key);
+    });
+    return opened;
+}
+void pairReport(SystemMapi& api,IMAPISession* session,IMsgStore* source,const Request& r,std::ostringstream& out){
+    ULONG same=0;check(session->CompareEntryIDs(static_cast<ULONG>(r.store.size()),reinterpret_cast<LPENTRYID>(const_cast<BYTE*>(r.store.data())),
+        static_cast<ULONG>(r.pairDestinationStore.size()),reinterpret_cast<LPENTRYID>(const_cast<BYTE*>(r.pairDestinationStore.data())),0,&same),"PairStoreIdentity");
+    if(same)throw Failure{"PairStoreIdentity",E_ACCESSDENIED};
+    auto destination=openPairStore(api,session,r.pairDestinationStore);
+    auto sf=openPairFolder(api,session,source,r.store,r.root,r.pairSourceFolder);
+    auto df=openPairFolder(api,session,destination.get(),r.pairDestinationStore,r.pairDestinationRoot,r.pairDestinationFolder);
+    auto a=scanPairKeys(api,static_cast<IMAPIFolder*>(sf.get()));
+    auto b=scanPairKeys(api,static_cast<IMAPIFolder*>(df.get()));
+    out<<a.rows<<" "<<b.rows<<" "<<a.searchMissing<<" "<<b.searchMissing<<" "<<a.searchDuplicates<<" "<<b.searchDuplicates<<" "
+       <<a.recordMissing<<" "<<b.recordMissing<<" "<<a.recordDuplicates<<" "<<b.recordDuplicates<<" "
+       <<intersectionCount(a.search,b.search)<<" "<<intersectionCount(a.record,b.record);
+}
+void testPairKeys(){
+    KeyStats a,b;
+    a.add({1},{10},{20});a.add({2},{10},{21});a.add({3},{},{21});
+    b.add({1},{10},{20});b.add({4},{11},{});
+    if(a.rows!=3||a.searchMissing!=1||a.searchDuplicates!=1||a.recordDuplicates!=1||b.recordMissing!=1||
+       intersectionCount(a.search,b.search)!=1||intersectionCount(a.record,b.record)!=1)throw Failure{"PairSelfTest",E_FAIL};
+    bool rejected=false;try{a.add({1},{12},{22});}catch(const Failure& e){rejected=std::string(e.stage)=="PairRowIdentity";}
+    if(!rejected)throw Failure{"PairSelfTest",E_FAIL};
+    SPropValue error{};error.ulPropTag=PROP_TAG(PT_ERROR,PROP_ID(PR_SEARCH_KEY));
+    if(!optionalPairKey(error,PR_SEARCH_KEY).empty())throw Failure{"PairSelfTest",E_FAIL};
+    bool wrongType=false;try{(void)optionalPairKey(error,PR_RECORD_KEY);}catch(const Failure& e){wrongType=std::string(e.stage)=="PairKeyType";}
+    if(!wrongType)throw Failure{"PairSelfTest",E_FAIL};
+}
+
+ULONG discover(const Request& r,std::ostringstream* parity=nullptr,std::ostringstream* pair=nullptr){
     Handle outlook{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,r.pid)};verifyProcess(outlook.h,r);
     SystemMapi api;Init init(api);
     LPMAPISESSION raw=nullptr;
@@ -377,6 +491,7 @@ ULONG discover(const Request& r,std::ostringstream* parity=nullptr){
     verifyProcess(outlook.h,r);
     LPMDB sm=nullptr;hr=session->OpenMsgStore(0,static_cast<ULONG>(matched.size()),reinterpret_cast<LPENTRYID>(matched.data()),nullptr,MDB_NO_DIALOG|MDB_NO_MAIL,&sm);
     Ptr<IMsgStore> store(sm);check(hr,"OpenStore");if(!store)throw Failure{"OpenStore",E_FAIL};
+    if(pair){pairReport(api,session.get(),store.get(),r,*pair);verifyProcess(outlook.h,r);return 0;}
     // Match provider's IPM subtree against the root OOM discovered.
     SizedSPropTagArray(1,rootTag)={1,{PR_IPM_SUBTREE_ENTRYID}};ULONG count=0;Props rootProp(api);
     check(store->GetProps(reinterpret_cast<LPSPropTagArray>(&rootTag),0,&count,&rootProp.p),"RootProperty");
@@ -419,10 +534,13 @@ int main(int argc,char** argv){
     std::string nonce;
     try{
         if(argc!=2)throw Failure{"Arguments",E_INVALIDARG};
-        std::string command(argv[1]);if(command!="--probe"&&command!="--validate-request"&&command!="--selftest-profile-status"&&command!="--parity"&&command!="--validate-parity-request"&&command!="--selftest-parity-folders")throw Failure{"Arguments",E_INVALIDARG};
+        std::string command(argv[1]);if(command!="--probe"&&command!="--validate-request"&&command!="--selftest-profile-status"&&command!="--parity"&&command!="--validate-parity-request"&&command!="--selftest-parity-folders"&&command!="--pair-keys"&&command!="--validate-pair-request"&&command!="--selftest-pair-keys")throw Failure{"Arguments",E_INVALIDARG};
         // ASCII protocol lines use LF; binary mode preserves framing and any Windows UTF-8 preamble.
         if(_setmode(_fileno(stdin),_O_BINARY)==-1)throw Failure{"InputMode",E_FAIL};
-        auto r=parse(std::cin,command=="--parity"||command=="--validate-parity-request");nonce=r.nonce;
+        auto r=parse(std::cin,command=="--parity"||command=="--validate-parity-request",command=="--pair-keys"||command=="--validate-pair-request");nonce=r.nonce;
+        if(command=="--validate-pair-request"){std::cout<<"OPA-FAST1/3 "<<nonce<<" ValidPairRequest "<<sizeof(void*)*8<<"\n";return 0;}
+        if(command=="--selftest-pair-keys"){testPairKeys();std::cout<<"OPA-FAST1/3 "<<nonce<<" PairKeyTests "<<sizeof(void*)*8<<" 4\n";return 0;}
+        if(command=="--pair-keys"){std::ostringstream report;discover(r,nullptr,&report);std::cout<<"OPA-FAST1/3 "<<nonce<<" PairKeys "<<sizeof(void*)*8<<" "<<report.str()<<"\n";return 0;}
         if(command=="--validate-parity-request"){std::cout<<"OPA-FAST1/3 "<<nonce<<" ValidParityRequest "<<sizeof(void*)*8<<" "<<r.folders.size()<<"\n";return 0;}
         if(command=="--parity"){std::ostringstream rows;auto n=discover(r,&rows);std::cout<<"OPA-FAST1/3 "<<nonce<<" ParityRows "<<sizeof(void*)*8<<" "<<n<<"\n"<<rows.str();return 0;}
         if(command=="--selftest-parity-folders"){testParityFolderResolution();std::cout<<"OPA-FAST1/3 "<<nonce<<" ParityFolderTests "<<sizeof(void*)*8<<" 7\n";return 0;}
