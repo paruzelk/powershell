@@ -208,10 +208,14 @@ try{
     $other=[pscustomobject]@{EntryID='AA';FolderId='BB';ArchiveDate=[datetime]'2020-01-02';Route='2020/Q2'}
     $cmp=Compare-Fast1CandidateSets -Safe @($row) -Native @($other) -BatchSize 500
     Assert-True (-not $cmp.Equal -and $cmp.DateMismatch -eq 1 -and $cmp.RouteMismatch -eq 1) 'parity date and route mismatch'
-    Native '--selftest-parity-folders' $req 0 ('^OPA-FAST1/3 '+$nonce+' ParityFolderTests '+$ExpectedBits+' 7$') 'native provider-equivalent folder resolution (7 fixed cases)'
+    Native '--selftest-parity-folders' $req 0 ('^OPA-FAST1/3 '+$nonce+' ParityFolderTests '+$ExpectedBits+' 7$') 'native direct folder ancestry and uniqueness (7 fixed cases)'
     foreach($stage in @('ParityHierarchyId','ParityHierarchyDuplicate','ParityFolderCompare','ParityFolderMissing','ParityFolderAmbiguous','ParityFolderReuse','ParityCompareLimit')){
         $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/3 $nonce Blocked $stage 2147500037") $nonce $false
         Assert-True ($failure.Stage -ceq $stage -and $failure.HResult -ceq '0x80004005' -and $failure.Correlated) ('controller folder resolution failure '+$stage)
+    }
+    foreach($stage in @('ParityRequestedOpen','ParityParentOpen','ParityFolderType','ParityFolderProps','ParityCanonicalId','ParityRecordKey','ParityFolderStore','ParityCanonicalMismatch','ParityParentId','ParityParentCycle','ParityParentLimit')){
+        $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/3 $nonce Blocked $stage 2147500037") $nonce $false
+        Assert-True ($failure.Stage -ceq $stage -and $failure.HResult -ceq '0x80004005' -and $failure.Correlated) ('controller direct folder failure '+$stage)
     }
     Write-Host "FAST1 PASS: $passed synthetic checks; no live Outlook/MAPI logon or Move"
 }finally{Remove-Item -LiteralPath $root -Recurse -Force}

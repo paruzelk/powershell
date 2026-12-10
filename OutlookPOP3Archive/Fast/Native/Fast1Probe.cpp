@@ -229,63 +229,102 @@ std::string hexId(const SBinary& b){
     for(ULONG i=0;i<b.cb;++i){s+=digits[b.lpb[i]>>4];s+=digits[b.lpb[i]&15];}
     return s;
 }
-// Match opaque IDs using the store provider, not byte equality. Keep all
-// hierarchy rows so a duplicate or alias cannot silently hide ambiguity.
-template<class Compare>
-std::vector<FolderRequest> resolveParityFolders(const std::vector<FolderRequest>& requested,
-    const std::vector<std::vector<BYTE>>& hierarchyIds,Compare compare){
-    if(uint64_t(requested.size())*hierarchyIds.size()>1000000ULL)
-        throw Failure{"ParityCompareLimit",E_FAIL};
-    std::vector<FolderRequest> resolved;
-    std::set<size_t> used;
-    for(const auto& req:requested){
-        size_t index=0,found=0;
-        for(size_t i=0;i<hierarchyIds.size();++i){
-            if(compare(req.id,hierarchyIds[i])){index=i;if(++found>1)throw Failure{"ParityFolderAmbiguous",E_FAIL};}
-        }
-        if(!found)throw Failure{"ParityFolderMissing",E_FAIL};
-        if(!used.insert(index).second)throw Failure{"ParityFolderReuse",E_FAIL};
-        resolved.push_back({hierarchyIds[index],req.sent});
-    }
-    return resolved;
+// Directly open the requested folder in the already verified message store.
+// Establish ancestry from actual opened objects, not a flat hierarchy table.
+using FolderId=std::vector<BYTE>;
+struct FolderIdentity {FolderId key,parent;};
+FolderId binaryId(const SPropValue& p,ULONG tag,const char* stage){
+    if(p.ulPropTag!=tag||!p.Value.bin.cb||p.Value.bin.cb>4096||!p.Value.bin.lpb)
+        throw Failure{stage,E_FAIL};
+    return FolderId(p.Value.bin.lpb,p.Value.bin.lpb+p.Value.bin.cb);
 }
-bool compareFolderIds(IMsgStore* store,const std::vector<BYTE>& a,const std::vector<BYTE>& b){
+bool compareFolderIds(IMsgStore* store,const FolderId& a,const FolderId& b){
     ULONG same=0;
     check(store->CompareEntryIDs(static_cast<ULONG>(a.size()),reinterpret_cast<LPENTRYID>(const_cast<BYTE*>(a.data())),
         static_cast<ULONG>(b.size()),reinterpret_cast<LPENTRYID>(const_cast<BYTE*>(b.data())),0,&same),"ParityFolderCompare");
     return same!=0;
 }
-// Fixed fixtures model provider-equivalent aliases, not a real PST.
+Ptr<IUnknown> openParityFolder(IMsgStore* store,const FolderId& id,const char* stage){
+    ULONG type=0;LPUNKNOWN obj=nullptr;
+    auto hr=store->OpenEntry(static_cast<ULONG>(id.size()),reinterpret_cast<LPENTRYID>(const_cast<BYTE*>(id.data())),nullptr,0,&type,&obj);
+    Ptr<IUnknown> owner(obj);check(hr,stage);
+    if(!owner||type!=MAPI_FOLDER)throw Failure{"ParityFolderType",E_FAIL};
+    return owner;
+}
+FolderIdentity inspectParityFolder(SystemMapi& api,IMAPISession* session,IMsgStore* store,IMAPIFolder* folder,
+    const FolderId& requested,const FolderId& expectedStore,const FolderId& rootKey,bool anchor=false){
+    SizedSPropTagArray(4,tags)={4,{PR_ENTRYID,PR_RECORD_KEY,PR_STORE_ENTRYID,PR_FOLDER_TYPE}};
+    ULONG count=0;Props props(api);
+    check(folder->GetProps(reinterpret_cast<LPSPropTagArray>(&tags),0,&count,&props.p),"ParityFolderProps");
+    if(count!=4||!props.p)throw Failure{"ParityFolderProps",E_FAIL};
+    const auto canonical=binaryId(props.p[0],PR_ENTRYID,"ParityCanonicalId");
+    const auto key=binaryId(props.p[1],PR_RECORD_KEY,"ParityRecordKey");
+    const auto storeId=binaryId(props.p[2],PR_STORE_ENTRYID,"ParityFolderStore");
+    ULONG same=0;
+    check(session->CompareEntryIDs(static_cast<ULONG>(expectedStore.size()),reinterpret_cast<LPENTRYID>(const_cast<BYTE*>(expectedStore.data())),
+        static_cast<ULONG>(storeId.size()),reinterpret_cast<LPENTRYID>(const_cast<BYTE*>(storeId.data())),0,&same),"ParityFolderStore");
+    if(!same)throw Failure{"ParityFolderStore",E_ACCESSDENIED};
+    if(!compareFolderIds(store,requested,canonical))throw Failure{"ParityCanonicalMismatch",E_FAIL};
+    const bool atRoot=anchor||key==rootKey;
+    if(props.p[3].ulPropTag!=PR_FOLDER_TYPE||(props.p[3].Value.l!=FOLDER_GENERIC&&
+       !(atRoot&&props.p[3].Value.l==FOLDER_ROOT)))throw Failure{"ParityFolderType",E_FAIL};
+    if(atRoot)return {key,{}};
+    SizedSPropTagArray(1,parentTag)={1,{PR_PARENT_ENTRYID}};
+    ULONG n=0;Props parent(api);
+    check(folder->GetProps(reinterpret_cast<LPSPropTagArray>(&parentTag),0,&n,&parent.p),"ParityParentId");
+    if(n!=1||!parent.p)throw Failure{"ParityParentId",E_FAIL};
+    return {key,binaryId(parent.p[0],PR_PARENT_ENTRYID,"ParityParentId")};
+}
+// Record keys are store-scoped; inspectParityFolder checks the store on
+// every node before the key is used. Never follow a search folder.
+template<class ReadParent>
+void verifyParityAncestry(FolderIdentity current,const FolderId& rootKey,ReadParent readParent){
+    std::set<FolderId> seen;
+    for(size_t depth=0;depth<=64;++depth){
+        if(current.key.empty())throw Failure{"ParityRecordKey",E_FAIL};
+        if(current.key==rootKey)return;
+        if(!seen.insert(current.key).second)throw Failure{"ParityParentCycle",E_FAIL};
+        if(current.parent.empty())throw Failure{"ParityParentId",E_FAIL};
+        if(depth==64)throw Failure{"ParityParentLimit",E_FAIL};
+        current=readParent(current.parent);
+    }
+    throw Failure{"ParityParentLimit",E_FAIL};
+}
+void claimParityFolder(const FolderId& key,std::set<FolderId>& used){
+    if(key.empty()||!used.insert(key).second)throw Failure{"ParityFolderReuse",E_FAIL};
+}
 void testParityFolderResolution(){
-    using Id=std::vector<BYTE>;
-    auto same=[](const Id& a,const Id& b){return a.back()==b.back();};
     auto require=[](bool ok){if(!ok)throw Failure{"ParityFolderSelfTest",E_FAIL};};
-    const std::vector<FolderRequest> req={{{1,7},false},{{1,8},true}};
-    const std::vector<Id> ids={{2,8},{2,7},{2,9}};
-    auto result=resolveParityFolders(req,ids,same);
-    require(result.size()==2&&result[0].id==ids[1]&&!result[0].sent&&result[1].id==ids[0]&&result[1].sent);
-    auto rejects=[&](const std::vector<FolderRequest>& r,const std::vector<Id>& h,const char* stage){
-        try{(void)resolveParityFolders(r,h,same);}
+    const FolderId root={1};
+    auto parents=[](const FolderId& id)->FolderIdentity{
+        if(id==FolderId{1})return {{1},{}};
+        if(id==FolderId{2})return {{2},{1}};
+        if(id==FolderId{3})return {{3},{3}};
+        throw Failure{"ParityParentOpen",E_ACCESSDENIED};
+    };
+    verifyParityAncestry(FolderIdentity{{1},{}},root,parents);
+    verifyParityAncestry(FolderIdentity{{4},{2}},root,parents);
+    auto rejects=[&](FolderIdentity node,const char* stage){
+        try{verifyParityAncestry(node,root,parents);}
         catch(const Failure& e){return std::string(e.stage)==stage;}
         return false;
     };
-    require(rejects(req,{{2,7}},"ParityFolderMissing"));
-    require(rejects(req,{{2,7},{3,7},{2,8}},"ParityFolderAmbiguous"));
-    require(rejects({{{1,7},false},{{3,7},true}},ids,"ParityFolderReuse"));
-    require(resolveParityFolders(std::vector<FolderRequest>{},ids,same).empty());
-    require(rejects(std::vector<FolderRequest>(1001,req[0]),std::vector<Id>(1000,ids[0]),"ParityCompareLimit"));
-    bool propagated=false;
-    try{(void)resolveParityFolders(req,ids,[](const Id&,const Id&)->bool{throw Failure{"ParityFolderCompare",E_ACCESSDENIED};});}
-    catch(const Failure& e){propagated=std::string(e.stage)=="ParityFolderCompare"&&e.hr==E_ACCESSDENIED;}
-    require(propagated);
+    require(rejects({{3},{3}},"ParityParentCycle"));
+    require(rejects({{4},{}},"ParityParentId"));
+    require(rejects({{4},{9}},"ParityParentOpen"));
+    bool depthBlocked=false;
+    try{verifyParityAncestry(FolderIdentity{{2},{3}},root,[](const FolderId& id)->FolderIdentity{
+        return {id,{static_cast<BYTE>(id[0]+1)}};
+    });}catch(const Failure& e){depthBlocked=std::string(e.stage)=="ParityParentLimit";}
+    require(depthBlocked);
+    std::set<FolderId> used;claimParityFolder({2},used);bool duplicate=false;
+    try{claimParityFolder({2},used);}catch(const Failure& e){duplicate=std::string(e.stage)=="ParityFolderReuse";}
+    require(duplicate);
 }
-void readParityFolder(SystemMapi& api,IMsgStore* store,const FolderRequest& req,size_t index,std::ostringstream& out,ULONG& total){
-    ULONG type=0;LPUNKNOWN obj=nullptr;
-    auto hr=store->OpenEntry(static_cast<ULONG>(req.id.size()),reinterpret_cast<LPENTRYID>(const_cast<BYTE*>(req.id.data())),nullptr,0,&type,&obj);
-    Ptr<IUnknown> owner(obj);check(hr,"ParityOpenFolder");if(!owner||type!=MAPI_FOLDER)throw Failure{"ParityOpenFolder",E_FAIL};
-    auto folder=static_cast<IMAPIFolder*>(owner.get());LPMAPITABLE raw=nullptr;
-    hr=folder->GetContentsTable(0,&raw);Ptr<IMAPITable> table(raw);check(hr,"ParityContents");if(!table)throw Failure{"ParityContents",E_FAIL};
-    ULONG dateTag=req.sent?PR_CLIENT_SUBMIT_TIME:PR_MESSAGE_DELIVERY_TIME;
+void readParityFolder(SystemMapi& api,IMAPIFolder* folder,bool sent,size_t index,std::ostringstream& out,ULONG& total){
+    LPMAPITABLE raw=nullptr;
+    auto hr=folder->GetContentsTable(0,&raw);Ptr<IMAPITable> table(raw);check(hr,"ParityContents");if(!table)throw Failure{"ParityContents",E_FAIL};
+    ULONG dateTag=sent?PR_CLIENT_SUBMIT_TIME:PR_MESSAGE_DELIVERY_TIME;
     SizedSPropTagArray(3,cols)={3,{PR_ENTRYID,PR_MESSAGE_CLASS_A,dateTag}};
     check(table->SetColumns(reinterpret_cast<LPSPropTagArray>(&cols),0),"ParityColumns");
     ULONG before=0,after=0,visited=0;check(table->GetRowCount(0,&before),"ParityCount");
@@ -350,17 +389,28 @@ ULONG discover(const Request& r,std::ostringstream* parity=nullptr){
     auto folder=static_cast<IMAPIFolder*>(owner.get());
     LPMAPITABLE ht=nullptr;hr=folder->GetHierarchyTable(CONVENIENT_DEPTH,&ht);Ptr<IMAPITable> hierarchy(ht);check(hr,"Hierarchy");if(!hierarchy)throw Failure{"Hierarchy",E_FAIL};
     check(hierarchy->SetColumns(reinterpret_cast<LPSPropTagArray>(&cols),0),"FolderColumns");
-    ULONG folders=0;std::vector<std::vector<BYTE>> hierarchyIds;std::set<std::vector<BYTE>> rawHierarchyIds;
-    if(parity){hierarchyIds.emplace_back(root.lpb,root.lpb+root.cb);rawHierarchyIds.insert(hierarchyIds.back());}
+    ULONG folders=0;
     for(;;){Rows rows(api);check(hierarchy->QueryRows(128,0,&rows.p),"FolderRows");if(!rows.p)throw Failure{"FolderRows",E_FAIL};if(!rows.p->cRows)break;
         if(rows.p->cRows>128||folders+rows.p->cRows>100000)throw Failure{"FolderLimit",E_FAIL};
-        for(ULONG i=0;i<rows.p->cRows;++i){auto& row=rows.p->aRow[i];if(row.cValues!=1||!row.lpProps||row.lpProps[0].ulPropTag!=PR_ENTRYID||!row.lpProps[0].Value.bin.cb||!row.lpProps[0].Value.bin.lpb)throw Failure{"FolderRow",E_FAIL};
-            if(parity){auto& id=row.lpProps[0].Value.bin;if(id.cb>4096)throw Failure{"ParityHierarchyId",E_FAIL};hierarchyIds.emplace_back(id.lpb,id.lpb+id.cb);if(!rawHierarchyIds.insert(hierarchyIds.back()).second)throw Failure{"ParityHierarchyDuplicate",E_FAIL};}}
+        for(ULONG i=0;i<rows.p->cRows;++i){auto& row=rows.p->aRow[i];if(row.cValues!=1||!row.lpProps||row.lpProps[0].ulPropTag!=PR_ENTRYID||!row.lpProps[0].Value.bin.cb||!row.lpProps[0].Value.bin.lpb)throw Failure{"FolderRow",E_FAIL};}
         folders+=rows.p->cRows;
     }
     if(parity){
-        auto resolved=resolveParityFolders(r.folders,hierarchyIds,[&](const auto& a,const auto& b){return compareFolderIds(store.get(),a,b);});
-        ULONG total=0;for(size_t i=0;i<resolved.size();++i)readParityFolder(api,store.get(),resolved[i],i,*parity,total);
+        const FolderId rootId(root.lpb,root.lpb+root.cb);
+        const auto rootIdentity=inspectParityFolder(api,session.get(),store.get(),folder,rootId,r.store,{},true);
+        std::set<FolderId> used;ULONG total=0;
+        for(size_t i=0;i<r.folders.size();++i){
+            const auto& req=r.folders[i];
+            auto opened=openParityFolder(store.get(),req.id,"ParityRequestedOpen");
+            auto requestedFolder=static_cast<IMAPIFolder*>(opened.get());
+            auto identity=inspectParityFolder(api,session.get(),store.get(),requestedFolder,req.id,r.store,rootIdentity.key);
+            verifyParityAncestry(identity,rootIdentity.key,[&](const FolderId& parentId){
+                auto parent=openParityFolder(store.get(),parentId,"ParityParentOpen");
+                return inspectParityFolder(api,session.get(),store.get(),static_cast<IMAPIFolder*>(parent.get()),parentId,r.store,rootIdentity.key);
+            });
+            claimParityFolder(identity.key,used);
+            readParityFolder(api,requestedFolder,req.sent,i,*parity,total);
+        }
         *parity<<"Z "<<total<<"\n";
     }
     verifyProcess(outlook.h,r);return folders;
