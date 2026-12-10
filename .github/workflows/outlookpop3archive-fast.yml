@@ -12,7 +12,7 @@ permissions:
   contents: read
 env:
   # Update this single build label for every new Fast build; do not append the commit SHA to artifact names.
-  OPA_FAST_BUILD: FAST1d1
+  OPA_FAST_BUILD: FAST1e
 jobs:
   fast1:
     name: FAST1 ${{ matrix.arch }} build and synthetic checks
@@ -75,13 +75,16 @@ jobs:
           $ErrorActionPreference='Stop'
           New-Item -ItemType Directory -Path _fastartifact | Out-Null
           Copy-Item _fastbuild/Release/OPAFast1Probe.exe _fastartifact/
-          Copy-Item OutlookPOP3Archive/Fast/Invoke-OPAFastDiscovery.ps1,OutlookPOP3Archive/Fast/Test-OPAFastHistory.ps1 _fastartifact/
+          Copy-Item OutlookPOP3Archive/Fast/Invoke-OPAFastDiscovery.ps1,OutlookPOP3Archive/Fast/Test-OPAFastHistory.ps1,OutlookPOP3Archive/Fast/Fast1Parity.ps1 _fastartifact/
+          New-Item -ItemType Directory -Path _fastartifact/SafeReference | Out-Null
+          foreach($file in @('SystemFolders.ps1','ArchivePlanner.ps1','ArchiveSelector.ps1','ArchiveGrouping.ps1')){Copy-Item (Join-Path 'OutlookPOP3Archive/Core/Archive' $file) _fastartifact/SafeReference/}
           Copy-Item OutlookPOP3Archive/docs/FAST1-READONLY.md _fastartifact/
           Get-ChildItem _mapistub -File -Filter 'LICENSE*' | Copy-Item -Destination _fastartifact/
           if($env:OPA_FAST_BUILD -cnotmatch '^FAST[A-Za-z0-9-]+$'){throw 'Invalid Fast build label'}
           $info=[ordered]@{Schema='OPA.Fast1.Build.1';Build=$env:OPA_FAST_BUILD;SourceCommit=$env:GITHUB_SHA;ArtifactArchitecture='${{ matrix.artifact_arch }}';SafeBaseline='f2236661ac7d08698e5cefe0c15b3a7cbddeeb46';MAPIStubCommit='6be25b93855b947b4799b22323e8d50162d07560';NativeBits=${{ matrix.bits }};WriterPermit=$false;ProductionReady=$false;LiveOutlookTested=$false}
           [IO.File]::WriteAllText("$pwd\_fastartifact\BUILD-INFO.json",($info | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
-          $lines=@(Get-ChildItem _fastartifact -File | Sort-Object Name | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(),$_.Name })
+          $artifactRoot=(Resolve-Path _fastartifact).Path
+          $lines=@(Get-ChildItem _fastartifact -File -Recurse | Sort-Object FullName | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(),$_.FullName.Substring($artifactRoot.Length+1).Replace('\','/') })
           [IO.File]::WriteAllLines("$pwd\_fastartifact\SHA256SUMS.txt",[string[]]$lines,[Text.UTF8Encoding]::new($false))
       - uses: actions/upload-artifact@v4
         with:

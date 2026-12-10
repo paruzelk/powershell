@@ -6,7 +6,10 @@ param(
     [Parameter(Mandatory=$true)][string]$HelperPath,
     [Parameter(Mandatory=$true)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$HelperSha256,
     [Parameter(Mandatory=$true)][switch]$ConfirmTestDiscovery,
-    [ValidateRange(5,120)][int]$TimeoutSeconds=45
+    [ValidateRange(5,120)][int]$TimeoutSeconds=45,
+    [switch]$CompareSelection,
+    [ValidateRange(1,120)][int]$OlderThanMonths=12,
+    [ValidateRange(1,500)][int]$BatchSize=500
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -27,8 +30,8 @@ function ConvertFrom-OPAFast1NativeFailure {
         $r.Reason='InvalidHelperFailureResponse';return $r
     }
     $responseNonce=$Matches[1];$stage=$Matches[2];$hrText=$Matches[3]
-    $early=@('Arguments','InputMode','Protocol','Version','Nonce','Number','Process','Hex','TrailingInput','ProfileEncoding')
-    $late=@('ProcessIdentity','ProcessImage','ProcessOwner','Token','ProcessSession','ProcessStartMismatch','ProcessQuery','BitnessMismatch','SystemMapiPath','SystemMapiLoad','SystemMapiExport','Initialize','LogonExport','IndependentLogon','Session','ProfileTable','ProfileColumns','ProfileRows','ProfileRow','ProfileNameEncoding','ProfileMismatch','StoresTable','StoreColumns','StoreRows','StoreLimit','StoreRow','EntryId','CompareStore','StoreNotUnique','OpenStore','RootProperty','RootId','CompareRoot','RootMismatch','OpenRoot','RootType','Hierarchy','FolderColumns','FolderRows','FolderLimit','FolderRow')
+    $early=@('Arguments','InputMode','Protocol','Version','Nonce','Number','Process','Hex','TrailingInput','ProfileEncoding','FolderRequest')
+    $late=@('ProcessIdentity','ProcessImage','ProcessOwner','Token','ProcessSession','ProcessStartMismatch','ProcessQuery','BitnessMismatch','SystemMapiPath','SystemMapiLoad','SystemMapiExport','Initialize','LogonExport','IndependentLogon','Session','ProfileTable','ProfileColumns','ProfileRows','ProfileRow','ProfileNameEncoding','ProfileMismatch','StoresTable','StoreColumns','StoreRows','StoreLimit','StoreRow','EntryId','CompareStore','StoreNotUnique','OpenStore','RootProperty','RootId','CompareRoot','RootMismatch','OpenRoot','RootType','Hierarchy','FolderColumns','FolderRows','FolderLimit','FolderRow','ParityEntryId','ParityOpenFolder','ParityContents','ParityColumns','ParityCount','ParityRows','ParityRow','ParityLimit','ParityFolderIdentity')
     $correlated=$responseNonce -ceq $ExpectedNonce
     if(($responseNonce -ceq '-' -and $stage -cnotin $early) -or
        ($responseNonce -cne '-' -and (-not $correlated -or $stage -cnotin $late))){
@@ -87,6 +90,7 @@ function Get-Context {
 }
 $status='Blocked';$reason='Input';$folders=0;$bits=0;$proc=$null;$outTask=$null;$errTask=$null
 $nativeExit=$null;$nativeStage=$null;$nativeHr=$null;$nativeCorrelated=$false
+$parityResult=$null;$paritySession=$null;$safeMs=0;$nativeMs=0;$cutoff=(Get-Date).AddMonths(-$OlderThanMonths)
 try{
     if(-not $ConfirmTestDiscovery -or -not $ProfileName.Trim()){throw 'ExplicitTestDiscoveryRequired'}
     $source=Assert-LocalFile $SourcePst '.pst'
@@ -98,10 +102,17 @@ try{
         try{$digest=[BitConverter]::ToString($sha.ComputeHash($binary)).Replace('-','')}finally{$sha.Dispose()}
         if($digest -ine $HelperSha256){throw 'HelperHashMismatch'}
         $ctx=Get-Context
+        if($CompareSelection){
+            . (Join-Path $PSScriptRoot 'Fast1Parity.ps1')
+            $paritySession=Get-Fast1ParityContext -Context $ctx -Cutoff $cutoff -SourcePst $source
+            $safeMs=$paritySession.ElapsedMs
+        }
         $nonce=[guid]::NewGuid().ToString('N')
         $request=(@('OPA-FAST1/3',$nonce,[string]$ctx.Pid,[string]$ctx.Start,$ctx.Store,$ctx.Root,$ctx.ProfileHex) -join [string][char]10)+[char]10
+        if($CompareSelection){$request+=(Get-Fast1ParityRequest -Snapshot $paritySession)}
+        $timer=[Diagnostics.Stopwatch]::StartNew()
         $psi=[Diagnostics.ProcessStartInfo]::new()
-        $psi.FileName=$exe;$psi.Arguments='--probe';$psi.WorkingDirectory=[IO.Path]::GetDirectoryName($exe)
+        $psi.FileName=$exe;$psi.Arguments=if($CompareSelection){'--parity'}else{'--probe'};$psi.WorkingDirectory=[IO.Path]::GetDirectoryName($exe)
         $psi.UseShellExecute=$false;$psi.CreateNoWindow=$true;$psi.RedirectStandardInput=$true;$psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true
         $proc=[Diagnostics.Process]::new();$proc.StartInfo=$psi
         if(-not $proc.Start()){throw 'HelperStartFailed'}
@@ -114,6 +125,7 @@ try{
         $proc.StandardInput.Close()
         if(-not $proc.WaitForExit($TimeoutSeconds*1000)){throw 'HelperTimeout'}
         if(-not $outTask.Wait(2000) -or -not $errTask.Wait(2000)){throw 'ResponseTimeout'}
+        $timer.Stop();$nativeMs=[math]::Round($timer.Elapsed.TotalMilliseconds,1)
         $nativeExit=[int]$proc.ExitCode
         $rawOutput=$outTask.Result
         if($nativeExit -ne 0){
@@ -121,23 +133,45 @@ try{
             $nativeStage=$failure.Stage;$nativeHr=$failure.HResult;$nativeCorrelated=$failure.Correlated
             throw $failure.Reason
         }
-        if($rawOutput.Length -gt 256 -or $errTask.Result.Length -gt 0){throw 'InvalidHelperOutput'}
-        $output=$rawOutput.TrimEnd([char]13,[char]10)
-        if($output -cnotmatch ('^OPA-FAST1/3 '+$nonce+' MatchedStoreRoot (32|64) ([0-9]{1,6})$')){throw 'InvalidHelperResponse'}
-        $bits=[int]$Matches[1];$folders=[int]$Matches[2];$nativeCorrelated=$true
+        if($errTask.Result.Length -gt 0){throw 'InvalidHelperOutput'}
+        if($CompareSelection){
+            $parityResult=Compare-Fast1Parity -Snapshot $paritySession -Output $rawOutput -Nonce $nonce -Cutoff $cutoff -BatchSize $BatchSize
+            $bits=$parityResult.Bits;$folders=$parityResult.HierarchyRows;$nativeCorrelated=$true
+        }else{
+            if($rawOutput.Length -gt 256){throw 'InvalidHelperOutput'}
+            $output=$rawOutput.TrimEnd([char]13,[char]10)
+            if($output -cnotmatch ('^OPA-FAST1/3 '+$nonce+' MatchedStoreRoot (32|64) ([0-9]{1,6})$')){throw 'InvalidHelperResponse'}
+            $bits=[int]$Matches[1];$folders=[int]$Matches[2];$nativeCorrelated=$true
+        }
         if($folders -gt 100000){throw 'FolderLimit'}
         $after=Get-Context
         if($after.Pid -ne $ctx.Pid -or $after.Start -ne $ctx.Start -or $after.Store -ine $ctx.Store -or $after.Root -ine $ctx.Root -or $after.ProfileHex -cne $ctx.ProfileHex){throw 'ContextChanged'}
-        $status='MatchedStoreRoot';$reason='ReadOnlyHierarchyObserved'
+        if($CompareSelection){$status=$parityResult.Status;$reason=$parityResult.Reason}else{$status='MatchedStoreRoot';$reason='ReadOnlyHierarchyObserved'}
     }finally{$binary.Dispose()}
 }catch{
     $reason='DiscoveryFailed'
     if($_.Exception.Message -cmatch '^[A-Za-z][A-Za-z0-9]{0,63}$'){$reason=$_.Exception.Message}
 }finally{
+    if($null -ne $paritySession){try{Close-Fast1ParityContext $paritySession}catch{}}
     if($null -ne $proc){
         # Only this read-only helper, never Outlook or a Safe worker.
         try{if(-not $proc.HasExited){$proc.Kill();[void]$proc.WaitForExit(2000)}}catch{}
         $proc.Dispose()
     }
 }
-[pscustomobject]@{Schema='OPA.Fast1.Discovery.1';Status=$status;Reason=$reason;NativeLoaderMode='SystemMapi32Only';NativeLogonMode='ExplicitNonMessagingNewSession';NativeExitCode=$nativeExit;NativeStage=$nativeStage;NativeHResult=$nativeHr;NativeResponseCorrelated=$nativeCorrelated;NativeBits=$bits;HierarchyRows=$folders;NativeProfileMatched=($status -ceq 'MatchedStoreRoot');SharedSessionIdentityProven=$false;SelectionParityProven=$false;WriterPermit=$false;MoveInvocations=0;ProductionReady=$false}
+$result=[pscustomobject]@{Schema='OPA.Fast1.Discovery.1';Status=$status;Reason=$reason;NativeLoaderMode='SystemMapi32Only';NativeLogonMode='ExplicitNonMessagingNewSession';NativeExitCode=$nativeExit;NativeStage=$nativeStage;NativeHResult=$nativeHr;NativeResponseCorrelated=$nativeCorrelated;NativeBits=$bits;HierarchyRows=$folders;NativeProfileMatched=($status -ceq 'MatchedStoreRoot' -or ($CompareSelection -and $nativeCorrelated -and $null -ne $parityResult));SharedSessionIdentityProven=$false;SelectionParityProven=$false;WriterPermit=$false;MoveInvocations=0;ProductionReady=$false}
+
+if($CompareSelection){
+    $result.Schema='OPA.Fast1.Parity.1'
+    $result | Add-Member NoteProperty OlderThanMonths $OlderThanMonths
+    $result | Add-Member NoteProperty BatchSize $BatchSize
+    $result | Add-Member NoteProperty SafeFirstScanMs $safeMs
+    $result | Add-Member NoteProperty NativeProcessMs $nativeMs
+    if($null -ne $parityResult){
+        foreach($key in @('SafeFolders','SafeRows','NativeRows','SafeCandidates','NativeCandidates','SafeOnly','NativeOnly','DateMismatch','RouteMismatch','RankMismatch','ExceptionalNativeRows','SafeStable','RawSelectionParityProven')){
+            $result | Add-Member NoteProperty $key $parityResult.$key
+        }
+    }
+    $result | Add-Member NoteProperty HistoryFilteredSelectionProven $false
+}
+$result

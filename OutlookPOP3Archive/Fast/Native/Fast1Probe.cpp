@@ -14,6 +14,8 @@
 #include <io.h>
 #include <fcntl.h>
 #include <cstdio>
+#include <sstream>
+#include <set>
 struct Failure { const char* stage; HRESULT hr; };
 void check(HRESULT hr,const char* stage) { if(hr!=S_OK) throw Failure{stage,hr}; }
 template<class T> struct Release { void operator()(T* p) const {if(p)p->Release();} };
@@ -105,8 +107,9 @@ std::wstring decodeProfile(const std::string& text){
     }
     return name;
 }
-struct Request {std::string nonce; DWORD pid; uint64_t start; std::vector<BYTE> store,root; std::wstring profile;};
-Request parse(std::istream& in) {
+struct FolderRequest {std::vector<BYTE> id; bool sent;};
+struct Request {std::string nonce; DWORD pid; uint64_t start; std::vector<BYTE> store,root; std::wstring profile; std::vector<FolderRequest> folders;};
+Request parse(std::istream& in,bool parity=false) {
     // Windows PowerShell's redirected stdin StreamWriter may emit a UTF-8 BOM.
     // Accept one exact preamble only before the protocol header; payload stays ASCII.
     if(in.peek()==0xef){
@@ -117,8 +120,17 @@ Request parse(std::istream& in) {
     auto pid=number(line(in,10));auto start=number(line(in,20));if(!pid||pid>MAXDWORD||!start)throw Failure{"Process",E_INVALIDARG};
     auto store=hex(line(in,8192));auto root=hex(line(in,8192));
     auto profile=decodeProfile(line(in,256));
+    std::vector<FolderRequest> folders;std::set<std::vector<BYTE>> seen;
+    if(parity){
+        auto count=number(line(in,5));if(count>4096)throw Failure{"FolderRequest",E_INVALIDARG};
+        for(uint64_t i=0;i<count;++i){
+            auto id=hex(line(in,8192));auto mode=line(in,1);
+            if((mode!="R"&&mode!="S")||!seen.insert(id).second)throw Failure{"FolderRequest",E_INVALIDARG};
+            folders.push_back({std::move(id),mode=="S"});
+        }
+    }
     if(in.peek()!=std::char_traits<char>::eof())throw Failure{"TrailingInput",E_INVALIDARG};
-    return {nonce,static_cast<DWORD>(pid),start,std::move(store),std::move(root),std::move(profile)};
+    return {nonce,static_cast<DWORD>(pid),start,std::move(store),std::move(root),std::move(profile),std::move(folders)};
 }
 std::vector<BYTE> tokenUser(HANDLE process) {
     HANDLE raw=nullptr;if(!OpenProcessToken(process,TOKEN_QUERY,&raw))throw Failure{"Token",E_ACCESSDENIED};
@@ -211,7 +223,44 @@ void verifyProfile(SystemMapi& api,IMAPISession* session,const std::wstring& exp
     }
     if(found!=1)throw Failure{"ProfileRow",E_FAIL};
 }
-ULONG discover(const Request& r){
+std::string hexId(const SBinary& b){
+    if(!b.cb||b.cb>4096||!b.lpb)throw Failure{"ParityEntryId",E_FAIL};
+    const char* digits="0123456789ABCDEF";std::string s;s.reserve(b.cb*2);
+    for(ULONG i=0;i<b.cb;++i){s+=digits[b.lpb[i]>>4];s+=digits[b.lpb[i]&15];}
+    return s;
+}
+void readParityFolder(SystemMapi& api,IMsgStore* store,const FolderRequest& req,size_t index,std::ostringstream& out,ULONG& total){
+    ULONG type=0;LPUNKNOWN obj=nullptr;
+    auto hr=store->OpenEntry(static_cast<ULONG>(req.id.size()),reinterpret_cast<LPENTRYID>(const_cast<BYTE*>(req.id.data())),nullptr,0,&type,&obj);
+    Ptr<IUnknown> owner(obj);check(hr,"ParityOpenFolder");if(!owner||type!=MAPI_FOLDER)throw Failure{"ParityOpenFolder",E_FAIL};
+    auto folder=static_cast<IMAPIFolder*>(owner.get());LPMAPITABLE raw=nullptr;
+    hr=folder->GetContentsTable(0,&raw);Ptr<IMAPITable> table(raw);check(hr,"ParityContents");if(!table)throw Failure{"ParityContents",E_FAIL};
+    ULONG dateTag=req.sent?PR_CLIENT_SUBMIT_TIME:PR_MESSAGE_DELIVERY_TIME;
+    SizedSPropTagArray(3,cols)={3,{PR_ENTRYID,PR_MESSAGE_CLASS_A,dateTag}};
+    check(table->SetColumns(reinterpret_cast<LPSPropTagArray>(&cols),0),"ParityColumns");
+    ULONG before=0,after=0,visited=0;check(table->GetRowCount(0,&before),"ParityCount");
+    if(before>250000||before>250000-total)throw Failure{"ParityLimit",E_FAIL};
+    out<<"F "<<index<<" "<<before<<"\n";
+    std::set<std::string> seen;
+    for(;;){
+        Rows rows(api);check(table->QueryRows(256,0,&rows.p),"ParityRows");
+        if(!rows.p||rows.p->cRows>256)throw Failure{"ParityRows",E_FAIL};
+        if(!rows.p->cRows)break;
+        for(ULONG i=0;i<rows.p->cRows;++i){
+            auto& row=rows.p->aRow[i];if(row.cValues!=3||!row.lpProps||row.lpProps[0].ulPropTag!=PR_ENTRYID)throw Failure{"ParityRow",E_FAIL};
+            auto id=hexId(row.lpProps[0].Value.bin);
+            if(!seen.insert(id).second||++visited>before||++total>250000)throw Failure{"ParityCount",E_FAIL};
+            auto& cls=row.lpProps[1];auto& date=row.lpProps[2];
+            bool ordinary=cls.ulPropTag==PR_MESSAGE_CLASS_A&&cls.Value.lpszA&&std::string(cls.Value.lpszA)=="IPM.Note";
+            uint64_t ticks=0;if(date.ulPropTag==dateTag)ticks=(uint64_t(date.Value.ft.dwHighDateTime)<<32)|date.Value.ft.dwLowDateTime;
+            if(ordinary&&ticks&&ticks<915148800000000000ULL)out<<"R "<<id<<" "<<ticks<<"\n";
+            else out<<"E "<<id<<"\n";
+            if(out.tellp()>static_cast<std::streamoff>(32*1024*1024))throw Failure{"ParityLimit",E_FAIL};
+        }
+    }
+    check(table->GetRowCount(0,&after),"ParityCount");if(visited!=before||after!=before)throw Failure{"ParityCount",E_FAIL};
+}
+ULONG discover(const Request& r,std::ostringstream* parity=nullptr){
     Handle outlook{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,r.pid)};verifyProcess(outlook.h,r);
     SystemMapi api;Init init(api);
     LPMAPISESSION raw=nullptr;
@@ -251,22 +300,27 @@ ULONG discover(const Request& r){
     auto folder=static_cast<IMAPIFolder*>(owner.get());
     LPMAPITABLE ht=nullptr;hr=folder->GetHierarchyTable(CONVENIENT_DEPTH,&ht);Ptr<IMAPITable> hierarchy(ht);check(hr,"Hierarchy");if(!hierarchy)throw Failure{"Hierarchy",E_FAIL};
     check(hierarchy->SetColumns(reinterpret_cast<LPSPropTagArray>(&cols),0),"FolderColumns");
-    ULONG folders=0;
+    ULONG folders=0;std::set<std::vector<BYTE>> hierarchyIds;
+    if(parity)hierarchyIds.insert(r.root);
     for(;;){Rows rows(api);check(hierarchy->QueryRows(128,0,&rows.p),"FolderRows");if(!rows.p)throw Failure{"FolderRows",E_FAIL};if(!rows.p->cRows)break;
         if(rows.p->cRows>128||folders+rows.p->cRows>100000)throw Failure{"FolderLimit",E_FAIL};
-        for(ULONG i=0;i<rows.p->cRows;++i){auto& row=rows.p->aRow[i];if(row.cValues!=1||!row.lpProps||row.lpProps[0].ulPropTag!=PR_ENTRYID||!row.lpProps[0].Value.bin.cb||!row.lpProps[0].Value.bin.lpb)throw Failure{"FolderRow",E_FAIL};}
+        for(ULONG i=0;i<rows.p->cRows;++i){auto& row=rows.p->aRow[i];if(row.cValues!=1||!row.lpProps||row.lpProps[0].ulPropTag!=PR_ENTRYID||!row.lpProps[0].Value.bin.cb||!row.lpProps[0].Value.bin.lpb)throw Failure{"FolderRow",E_FAIL};
+            if(parity){auto& id=row.lpProps[0].Value.bin;if(id.cb>4096||!hierarchyIds.insert(std::vector<BYTE>(id.lpb,id.lpb+id.cb)).second)throw Failure{"ParityFolderIdentity",E_FAIL};}}
         folders+=rows.p->cRows;
     }
+    if(parity){ULONG total=0;for(size_t i=0;i<r.folders.size();++i){if(hierarchyIds.count(r.folders[i].id)!=1)throw Failure{"ParityFolderIdentity",E_FAIL};readParityFolder(api,store.get(),r.folders[i],i,*parity,total);}*parity<<"Z "<<total<<"\n";}
     verifyProcess(outlook.h,r);return folders;
 }
 int main(int argc,char** argv){
     std::string nonce;
     try{
         if(argc!=2)throw Failure{"Arguments",E_INVALIDARG};
-        std::string command(argv[1]);if(command!="--probe"&&command!="--validate-request"&&command!="--selftest-profile-status")throw Failure{"Arguments",E_INVALIDARG};
+        std::string command(argv[1]);if(command!="--probe"&&command!="--validate-request"&&command!="--selftest-profile-status"&&command!="--parity"&&command!="--validate-parity-request")throw Failure{"Arguments",E_INVALIDARG};
         // ASCII protocol lines use LF; binary mode preserves framing and any Windows UTF-8 preamble.
         if(_setmode(_fileno(stdin),_O_BINARY)==-1)throw Failure{"InputMode",E_FAIL};
-        auto r=parse(std::cin);nonce=r.nonce;
+        auto r=parse(std::cin,command=="--parity"||command=="--validate-parity-request");nonce=r.nonce;
+        if(command=="--validate-parity-request"){std::cout<<"OPA-FAST1/3 "<<nonce<<" ValidParityRequest "<<sizeof(void*)*8<<" "<<r.folders.size()<<"\n";return 0;}
+        if(command=="--parity"){std::ostringstream rows;auto n=discover(r,&rows);std::cout<<"OPA-FAST1/3 "<<nonce<<" ParityRows "<<sizeof(void*)*8<<" "<<n<<"\n"<<rows.str();return 0;}
         if(command=="--selftest-profile-status"){testStatusProfile();std::cout<<"OPA-FAST1/3 "<<nonce<<" ProfileStatusTests "<<sizeof(void*)*8<<" 10\n";return 0;}
         ULONG n=command=="--probe"?discover(r):0;
         std::cout<<"OPA-FAST1/3 "<<nonce<<" "<<(command=="--probe"?"MatchedStoreRoot":"ValidRequest")<<" "<<sizeof(void*)*8<<" "<<n<<"\n";return 0;
