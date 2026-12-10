@@ -96,7 +96,7 @@ bool equal(IMAPISession* s,const std::vector<BYTE>& a,const SBinary& b){
 // Use the MAPI subsystem status row (not an Exchange-specific profile section).
 // Called after the store-table scan, before any store is opened; parent timeout applies.
 void verifyProfile(IMAPISession* session,const std::wstring& expected){
-    LPMAPITABLE rt=nullptr;auto hr=session->GetStatusTable(0,&rt);
+    LPMAPITABLE rt=nullptr;auto hr=session->GetStatusTable(MAPI_UNICODE,&rt);
     Ptr<IMAPITable> table(rt);check(hr,"ProfileTable");if(!table)throw Failure{"ProfileTable",E_FAIL};
     SizedSPropTagArray(2,cols)={2,{PR_RESOURCE_TYPE,PR_DISPLAY_NAME_W}};
     check(table->SetColumns(reinterpret_cast<LPSPropTagArray>(&cols),0),"ProfileColumns");
