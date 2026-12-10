@@ -73,7 +73,14 @@ try{
         $path=Join-Path (Split-Path $PSScriptRoot -Parent) $name
         $b=[IO.File]::ReadAllBytes($path);$tokens=$null;$errors=$null
         [void][Management.Automation.Language.Parser]::ParseFile($path,[ref]$tokens,[ref]$errors)
-        Assert-True ($b[0] -eq 239 -and $b[1] -eq 187 -and $b[2] -eq 191 -and @($errors).Count -eq 0) ('BOM and AST '+$name)
+        $bomOk=$b.Length -ge 3 -and $b[0] -eq 239 -and $b[1] -eq 187 -and $b[2] -eq 191
+        Assert-True $bomOk ('UTF-8 BOM '+$name)
+        if(@($errors).Count -ne 0){
+            foreach($parseError in @($errors)){
+                Write-Host ('FAST1 AST {0}:{1}:{2}: {3} ({4})' -f $name,$parseError.Extent.StartLineNumber,$parseError.Extent.StartColumnNumber,$parseError.Message,$parseError.ErrorId)
+            }
+        }
+        Assert-True (@($errors).Count -eq 0) ('AST '+$name)
     }
     $d=New-Fixture 'empty';[void](Run-History $d 'ReadOnlyCompatible' 'empty copy')
     [void](Run-History $d 'NeedsReview' 'existing archive without index' 1)
@@ -126,7 +133,10 @@ try{
     $tok=$null;$parseErrors=$null
     $ast=[Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $discovery).Path,[ref]$tok,[ref]$parseErrors)
     $parser=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'ConvertFrom-OPAFast1NativeFailure'},$true)
-    if($parseErrors.Count -ne 0 -or $null -eq $parser){throw 'Controller failure parser missing'}
+    if(@($parseErrors).Count -ne 0 -or $null -eq $parser){throw 'Controller failure parser missing'}
+    $functions=@($ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst]},$true))
+    $names=@($functions | ForEach-Object {$_.Name} | Sort-Object)
+    Assert-True (($names -join '|') -ceq 'Assert-LocalFile|ConvertFrom-OPAFast1NativeFailure|Get-Context|Release-Com') 'controller functions present exactly once'
     . ([scriptblock]::Create($parser.Extent.Text))
     $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/1 $nonce Blocked SharedLogon 2147746069") $nonce $false
     Assert-True ($failure.Reason -ceq 'NativeProbeBlocked' -and $failure.Stage -ceq 'SharedLogon' -and $failure.HResult -ceq '0x80040115' -and $failure.Correlated) 'controller correlated MAPI HRESULT'
