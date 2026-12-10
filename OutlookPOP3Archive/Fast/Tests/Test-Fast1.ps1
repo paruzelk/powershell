@@ -186,5 +186,10 @@ try{
     $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/2 $nonce Blocked IndependentLogon 2147500037") $nonce $false
     Assert-True ($failure.Reason -ceq 'InvalidHelperFailureResponse' -and $null -eq $failure.Stage) 'controller previous loader response rejected'
     Assert-True ($fake.NativeLoaderMode -ceq 'SystemMapi32Only' -and -not $fake.NativeProfileMatched -and -not $fake.WriterPermit) 'controller configured loader mode not proof of successful load'
+    Native '--selftest-profile-status' $req 0 ('^OPA-FAST1/3 '+$nonce+' ProfileStatusTests '+$ExpectedBits+' 10$') 'native ANSI status name decoding and comparison (10 fixed cases)'
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/3 $nonce Blocked ProfileNameEncoding 2147942487") $nonce $false
+    Assert-True ($failure.Stage -ceq 'ProfileNameEncoding' -and $failure.HResult -ceq '0x80070057' -and $failure.Correlated) 'controller invalid status name encoding reported'
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/3 $nonce Blocked ProfileTable 2147746051") $nonce $false
+    Assert-True ($failure.Stage -ceq 'ProfileTable' -and $failure.HResult -ceq '0x80040103' -and $failure.Correlated) 'controller MAPI bad charwidth reported'
     Write-Host "FAST1 PASS: $passed synthetic checks; no live Outlook/MAPI logon or Move"
 }finally{Remove-Item -LiteralPath $root -Recurse -Force}

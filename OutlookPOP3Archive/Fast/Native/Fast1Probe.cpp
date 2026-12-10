@@ -142,13 +142,56 @@ bool equal(IMAPISession* s,const std::vector<BYTE>& a,const SBinary& b){
     if(!b.cb||!b.lpb||b.cb>4096)throw Failure{"EntryId",E_FAIL};
     ULONG result=0;check(s->CompareEntryIDs(static_cast<ULONG>(a.size()),reinterpret_cast<LPENTRYID>(const_cast<BYTE*>(a.data())),b.cb,reinterpret_cast<LPENTRYID>(b.lpb),0,&result),"CompareStore");return result!=0;
 }
+// The Outlook status table is ANSI-only. Decode with the process ANSI
+// code page and compare with the original UTF-16 profile, never a lossy
+// ANSI conversion of the expected name. No fallback on invalid bytes.
+bool statusProfileMatches(const char* name,const std::wstring& expected,UINT codePage=CP_ACP){
+    if(!name)throw Failure{"ProfileNameEncoding",E_INVALIDARG};
+    size_t len=0;while(len<=256&&name[len])++len;
+    if(!len||len>256)throw Failure{"ProfileNameEncoding",E_INVALIDARG};
+    int count=MultiByteToWideChar(codePage,MB_ERR_INVALID_CHARS,name,static_cast<int>(len),nullptr,0);
+    if(count<=0||count>64)throw Failure{"ProfileNameEncoding",E_INVALIDARG};
+    std::wstring decoded(static_cast<size_t>(count),L'\0');
+    if(MultiByteToWideChar(codePage,MB_ERR_INVALID_CHARS,name,static_cast<int>(len),decoded.data(),count)!=count)
+        throw Failure{"ProfileNameEncoding",E_INVALIDARG};
+    for(auto ch:decoded)if(ch<32||ch==127||ch==0xfffd)throw Failure{"ProfileNameEncoding",E_INVALIDARG};
+    // Require byte-exact round trip; do not accept best-fit/default characters.
+    UINT cp=codePage==CP_ACP?GetACP():codePage;
+    BOOL usedDefault=FALSE;
+    bool utf=(cp==CP_UTF8||cp==54936);
+    DWORD flags=utf?WC_ERR_INVALID_CHARS:WC_NO_BEST_FIT_CHARS;
+    char bytes[256]{};
+    int written=WideCharToMultiByte(cp,flags,decoded.data(),count,bytes,256,nullptr,utf?nullptr:&usedDefault);
+    if(written!=static_cast<int>(len)||usedDefault||!std::equal(bytes,bytes+written,name))
+        throw Failure{"ProfileNameEncoding",E_INVALIDARG};
+    return CompareStringOrdinal(decoded.data(),count,expected.c_str(),static_cast<int>(expected.size()),TRUE)==CSTR_EQUAL;
+}
+// Fixed synthetic cases only: no MAPI initialization or Outlook access.
+void testStatusProfile(){
+    auto require=[](bool ok){if(!ok)throw Failure{"ProfileNameSelfTest",E_FAIL};};
+    require(statusProfileMatches("Outlook",L"Outlook"));
+    require(statusProfileMatches("OUTLOOK",L"Outlook"));
+    require(!statusProfileMatches("Other",L"Outlook"));
+    require(statusProfileMatches("\xD2\xE5\xF1\xF2",L"\u0422\u0435\u0441\u0442",1251));
+    require(!statusProfileMatches("????",L"\u0422\u0435\u0441\u0442",1251));
+    require(statusProfileMatches("\xD0\xA2\xD0\xB5\xD1\x81\xD1\x82",L"\u0422\u0435\u0441\u0442",CP_UTF8));
+    auto rejected=[](const char* s,UINT cp){
+        try{(void)statusProfileMatches(s,L"Outlook",cp);}
+        catch(const Failure& e){return std::string(e.stage)=="ProfileNameEncoding";}
+        return false;
+    };
+    require(rejected("\xC0\xAF",CP_UTF8));
+    require(rejected("",1251));
+    require(rejected("bad\nname",1251));
+    require(rejected(std::string(65,'A').c_str(),1251));
+}
 // A named logon can still return a shared session for a different profile.
 // Use the MAPI subsystem status row (not an Exchange-specific profile section).
 // Called after the store-table scan, before any store is opened; parent timeout applies.
 void verifyProfile(SystemMapi& api,IMAPISession* session,const std::wstring& expected){
-    LPMAPITABLE rt=nullptr;auto hr=session->GetStatusTable(MAPI_UNICODE,&rt);
+    LPMAPITABLE rt=nullptr;auto hr=session->GetStatusTable(0,&rt);
     Ptr<IMAPITable> table(rt);check(hr,"ProfileTable");if(!table)throw Failure{"ProfileTable",E_FAIL};
-    SizedSPropTagArray(2,cols)={2,{PR_RESOURCE_TYPE,PR_DISPLAY_NAME_W}};
+    SizedSPropTagArray(2,cols)={2,{PR_RESOURCE_TYPE,PR_DISPLAY_NAME_A}};
     check(table->SetColumns(reinterpret_cast<LPSPropTagArray>(&cols),0),"ProfileColumns");
     ULONG total=0,found=0;
     for(;;){
@@ -161,10 +204,8 @@ void verifyProfile(SystemMapi& api,IMAPISession* session,const std::wstring& exp
             if(row.cValues!=2||!row.lpProps||row.lpProps[0].ulPropTag!=PR_RESOURCE_TYPE)throw Failure{"ProfileRow",E_FAIL};
             if(row.lpProps[0].Value.l!=MAPI_SUBSYSTEM)continue;
             ++found;
-            if(row.lpProps[1].ulPropTag!=PR_DISPLAY_NAME_W||!row.lpProps[1].Value.lpszW)throw Failure{"ProfileRow",E_FAIL};
-            const auto* name=row.lpProps[1].Value.lpszW;
-            size_t len=0;while(len<=64&&name[len])++len;
-            if(!len||len>64||CompareStringOrdinal(name,static_cast<int>(len),expected.c_str(),static_cast<int>(expected.size()),TRUE)!=CSTR_EQUAL)
+            if(row.lpProps[1].ulPropTag!=PR_DISPLAY_NAME_A||!row.lpProps[1].Value.lpszA)throw Failure{"ProfileRow",E_FAIL};
+            if(!statusProfileMatches(row.lpProps[1].Value.lpszA,expected))
                 throw Failure{"ProfileMismatch",E_FAIL};
         }
     }
@@ -222,10 +263,11 @@ int main(int argc,char** argv){
     std::string nonce;
     try{
         if(argc!=2)throw Failure{"Arguments",E_INVALIDARG};
-        std::string command(argv[1]);if(command!="--probe"&&command!="--validate-request")throw Failure{"Arguments",E_INVALIDARG};
+        std::string command(argv[1]);if(command!="--probe"&&command!="--validate-request"&&command!="--selftest-profile-status")throw Failure{"Arguments",E_INVALIDARG};
         // ASCII protocol lines use LF; binary mode preserves framing and any Windows UTF-8 preamble.
         if(_setmode(_fileno(stdin),_O_BINARY)==-1)throw Failure{"InputMode",E_FAIL};
         auto r=parse(std::cin);nonce=r.nonce;
+        if(command=="--selftest-profile-status"){testStatusProfile();std::cout<<"OPA-FAST1/3 "<<nonce<<" ProfileStatusTests "<<sizeof(void*)*8<<" 10\n";return 0;}
         ULONG n=command=="--probe"?discover(r):0;
         std::cout<<"OPA-FAST1/3 "<<nonce<<" "<<(command=="--probe"?"MatchedStoreRoot":"ValidRequest")<<" "<<sizeof(void*)*8<<" "<<n<<"\n";return 0;
     }catch(const Failure& e){std::cout<<"OPA-FAST1/3 "<<(nonce.empty()?"-":nonce)<<" Blocked "<<e.stage<<" "<<static_cast<uint32_t>(e.hr)<<"\n";return 2;}
