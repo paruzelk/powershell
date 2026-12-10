@@ -147,21 +147,21 @@ try{
     $names=@($functions | ForEach-Object {$_.Name} | Sort-Object)
     Assert-True (($names -join '|') -ceq 'Assert-LocalFile|ConvertFrom-OPAFast1NativeFailure|Get-Context|Release-Com') 'controller functions present exactly once'
     . ([scriptblock]::Create($parser.Extent.Text))
-    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/2 $nonce Blocked NamedLogon 2147746069") $nonce $false
-    Assert-True ($failure.Reason -ceq 'NativeProbeBlocked' -and $failure.Stage -ceq 'NamedLogon' -and $failure.HResult -ceq '0x80040115' -and $failure.Correlated) 'controller correlated MAPI HRESULT'
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/2 $nonce Blocked IndependentLogon 2147746069") $nonce $false
+    Assert-True ($failure.Reason -ceq 'NativeProbeBlocked' -and $failure.Stage -ceq 'IndependentLogon' -and $failure.HResult -ceq '0x80040115' -and $failure.Correlated) 'controller correlated MAPI HRESULT'
     $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/2 $nonce Blocked ProcessIdentity 2147942405") $nonce $false
     Assert-True ($failure.Stage -ceq 'ProcessIdentity' -and $failure.HResult -ceq '0x80070005' -and $failure.Correlated) 'controller correlated identity refusal'
     $failure=ConvertFrom-OPAFast1NativeFailure 2 'OPA-FAST1/2 - Blocked Protocol 2147942487' $nonce $false
     Assert-True ($failure.Stage -ceq 'Protocol' -and $failure.HResult -ceq '0x80070057' -and -not $failure.Correlated) 'controller uncorrelated early protocol failure'
-    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/2 $('f'*32) Blocked NamedLogon 2147746069") $nonce $false
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/2 $('f'*32) Blocked IndependentLogon 2147746069") $nonce $false
     Assert-True ($failure.Reason -ceq 'InvalidHelperFailureResponse' -and $null -eq $failure.Stage -and $null -eq $failure.HResult) 'controller wrong nonce discarded'
-    $failure=ConvertFrom-OPAFast1NativeFailure 2 'OPA-FAST1/2 - Blocked NamedLogon 2147746069' $nonce $false
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 'OPA-FAST1/2 - Blocked IndependentLogon 2147746069' $nonce $false
     Assert-True ($failure.Reason -ceq 'InvalidHelperFailureResponse' -and $null -eq $failure.Stage) 'controller uncorrelated late failure discarded'
     $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/2 $nonce Blocked ArbitraryText 2147746069") $nonce $false
     Assert-True ($failure.Reason -ceq 'InvalidHelperFailureResponse' -and $null -eq $failure.Stage) 'controller unknown stage discarded'
-    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/2 $nonce Blocked NamedLogon 4294967296") $nonce $false
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/2 $nonce Blocked IndependentLogon 4294967296") $nonce $false
     Assert-True ($failure.Reason -ceq 'InvalidHelperFailureResponse' -and $null -eq $failure.HResult) 'controller uint32 overflow discarded'
-    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/2 $nonce Blocked NamedLogon 2147746069") $nonce $true
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/2 $nonce Blocked IndependentLogon 2147746069") $nonce $true
     Assert-True ($failure.Reason -ceq 'InvalidHelperOutput' -and $null -eq $failure.Stage) 'controller stderr discarded'
     $failure=ConvertFrom-OPAFast1NativeFailure (-1073741819) '' $nonce $false
     Assert-True ($failure.Reason -ceq 'NativeExitWithoutProtocol' -and $null -eq $failure.HResult) 'controller native crash no fabricated HRESULT'
@@ -173,5 +173,10 @@ try{
     Assert-True ($failure.Stage -ceq 'ProfileMismatch' -and $failure.HResult -ceq '0x80004005' -and $failure.Correlated) 'controller native profile mismatch reported'
     $failure=ConvertFrom-OPAFast1NativeFailure 2 'OPA-FAST1/2 - Blocked ProfileEncoding 2147942487' $nonce $false
     Assert-True ($failure.Stage -ceq 'ProfileEncoding' -and -not $failure.Correlated) 'controller invalid profile encoding reported'
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/2 $nonce Blocked LogonExport 2147942527") $nonce $false
+    Assert-True ($failure.Stage -ceq 'LogonExport' -and $failure.HResult -ceq '0x8007007F' -and $failure.Correlated) 'controller missing MAPI export reported'
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/2 $nonce Blocked IndependentLogon 2147500037") $nonce $false
+    Assert-True ($failure.Stage -ceq 'IndependentLogon' -and $failure.HResult -ceq '0x80004005' -and $failure.Correlated) 'controller independent logon failure reported'
+    Assert-True ($fake.NativeLogonMode -ceq 'ExplicitNonMessagingNewSession' -and -not $fake.NativeProfileMatched -and -not $fake.SharedSessionIdentityProven) 'controller configured mode is not successful session proof'
     Write-Host "FAST1 PASS: $passed synthetic checks; no live Outlook/MAPI logon or Move"
 }finally{Remove-Item -LiteralPath $root -Recurse -Force}
