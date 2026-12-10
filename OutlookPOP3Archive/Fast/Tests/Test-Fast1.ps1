@@ -116,15 +116,24 @@ try{
     $r=Run-History $d 'NeedsProofReview' 'ledger structural exclusions';Assert-True ($r.HeldCount -eq 1 -and $r.DeferredCount -eq 1 -and $r.ThreatCount -eq 1 -and $r.ExclusionCount -eq 4) 'all ledger dispositions excluded'
     $ledger.StoreId='FOREIGN';Write-Text (Join-Path $d ('ARCH6-threat-'+$id+'.jsonl')) ((Json $ledger)+[char]10);[void](Run-History $d 'Blocked' 'ledger store mismatch')
     $d=New-Fixture ('Unicode-'+[char]0x0422+[char]0x0435+[char]0x0441+[char]0x0442);[void](Run-History $d 'ReadOnlyCompatible' 'Unicode copy path')
-    $req=(@('OPA-FAST1/1',$nonce,'1','1','AABB','CCDD') -join [string][char]10)+[char]10
-    Native '--validate-request' $req 0 ('^OPA-FAST1/1 '+$nonce+' ValidRequest '+$ExpectedBits+' 0$') 'native protocol and architecture'
-    Native '--validate-request' $req 2 '^OPA-FAST1/1 - Blocked Protocol ' 'native duplicate UTF-8 preamble rejected' -ExtraBom
-    Native '--validate-request' ($req.Replace('OPA-FAST1/1','OPA-FAST1/2')) 2 '^OPA-FAST1/1 - Blocked Version ' 'native unknown protocol'
-    Native '--validate-request' ($req.Replace('AABB','AAB')) 2 '^OPA-FAST1/1 - Blocked Hex ' 'native odd hex'
-    Native '--validate-request' ($req+'extra') 2 '^OPA-FAST1/1 - Blocked TrailingInput ' 'native trailing input'
-    Native '--validate-request' ($req.Replace('AABB',('A'*8194))) 2 '^OPA-FAST1/1 - Blocked Protocol ' 'native oversized input'
-    Native '--move' '' 2 '^OPA-FAST1/1 - Blocked Arguments ' 'native no writer command'
-    Native '--probe' ($req.Replace(([string][char]10+'1'+[char]10+'1'+[char]10),([string][char]10+'4294967295'+[char]10+'1'+[char]10))) 2 ('^OPA-FAST1/1 '+$nonce+' Blocked ProcessIdentity ') 'native invalid Outlook process rejected before MAPI'
+    $req=(@('OPA-FAST1/2',$nonce,'1','1','AABB','CCDD','4F00750074006C006F006F006B00') -join [string][char]10)+[char]10
+    Native '--validate-request' $req 0 ('^OPA-FAST1/2 '+$nonce+' ValidRequest '+$ExpectedBits+' 0$') 'native protocol and architecture'
+    Native '--validate-request' $req 2 '^OPA-FAST1/2 - Blocked Protocol ' 'native duplicate UTF-8 preamble rejected' -ExtraBom
+    Native '--validate-request' ($req.Replace('OPA-FAST1/2','OPA-FAST1/3')) 2 '^OPA-FAST1/2 - Blocked Version ' 'native unknown protocol'
+    Native '--validate-request' ($req.Replace('AABB','AAB')) 2 '^OPA-FAST1/2 - Blocked Hex ' 'native odd hex'
+    Native '--validate-request' ($req+'extra') 2 '^OPA-FAST1/2 - Blocked TrailingInput ' 'native trailing input'
+    Native '--validate-request' ($req.Replace('AABB',('A'*8194))) 2 '^OPA-FAST1/2 - Blocked Protocol ' 'native oversized input'
+    $profileHex='4F00750074006C006F006F006B00'
+    Native '--validate-request' ($req.Replace($profileHex,'2204350441044204')) 0 ('^OPA-FAST1/2 '+$nonce+' ValidRequest '+$ExpectedBits+' 0$') 'native Unicode profile'
+    Native '--validate-request' ($req.Replace($profileHex,'3DD800DE')) 0 ('^OPA-FAST1/2 '+$nonce+' ValidRequest '+$ExpectedBits+' 0$') 'native valid surrogate pair profile'
+    Native '--validate-request' ($req.Replace($profileHex,'410000004200')) 2 '^OPA-FAST1/2 - Blocked ProfileEncoding ' 'native embedded NUL profile rejected'
+    Native '--validate-request' ($req.Replace($profileHex,'00D8')) 2 '^OPA-FAST1/2 - Blocked ProfileEncoding ' 'native unpaired surrogate rejected'
+    Native '--validate-request' ($req.Replace($profileHex,'41')) 2 '^OPA-FAST1/2 - Blocked ProfileEncoding ' 'native incomplete UTF16 profile rejected'
+    Native '--validate-request' ($req.Replace($profileHex,('4100'*65))) 2 '^OPA-FAST1/2 - Blocked Protocol ' 'native overlong profile rejected'
+    Native '--validate-request' ($req.Replace($profileHex,'')) 2 '^OPA-FAST1/2 - Blocked Hex ' 'native empty profile rejected'
+    Native '--validate-request' ($req.Replace('OPA-FAST1/2','OPA-FAST1/1')) 2 '^OPA-FAST1/2 - Blocked Version ' 'native old profile-less protocol rejected'
+    Native '--move' '' 2 '^OPA-FAST1/2 - Blocked Arguments ' 'native no writer command'
+    Native '--probe' ($req.Replace(([string][char]10+'1'+[char]10+'1'+[char]10),([string][char]10+'4294967295'+[char]10+'1'+[char]10))) 2 ('^OPA-FAST1/2 '+$nonce+' Blocked ProcessIdentity ') 'native invalid Outlook process rejected before MAPI'
     $discovery=Join-Path $PSScriptRoot '..\Invoke-OPAFastDiscovery.ps1'
     $fake=& $discovery -SourcePst $src -ProfileName TestProfile -HelperPath $HelperPath -HelperSha256 ('0'*64) -ConfirmTestDiscovery
     Assert-True ($fake.Status -eq 'Blocked' -and -not $fake.WriterPermit -and $fake.MoveInvocations -eq 0) 'controller invalid source rejected before Outlook'
@@ -138,27 +147,31 @@ try{
     $names=@($functions | ForEach-Object {$_.Name} | Sort-Object)
     Assert-True (($names -join '|') -ceq 'Assert-LocalFile|ConvertFrom-OPAFast1NativeFailure|Get-Context|Release-Com') 'controller functions present exactly once'
     . ([scriptblock]::Create($parser.Extent.Text))
-    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/1 $nonce Blocked SharedLogon 2147746069") $nonce $false
-    Assert-True ($failure.Reason -ceq 'NativeProbeBlocked' -and $failure.Stage -ceq 'SharedLogon' -and $failure.HResult -ceq '0x80040115' -and $failure.Correlated) 'controller correlated MAPI HRESULT'
-    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/1 $nonce Blocked ProcessIdentity 2147942405") $nonce $false
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/2 $nonce Blocked NamedLogon 2147746069") $nonce $false
+    Assert-True ($failure.Reason -ceq 'NativeProbeBlocked' -and $failure.Stage -ceq 'NamedLogon' -and $failure.HResult -ceq '0x80040115' -and $failure.Correlated) 'controller correlated MAPI HRESULT'
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/2 $nonce Blocked ProcessIdentity 2147942405") $nonce $false
     Assert-True ($failure.Stage -ceq 'ProcessIdentity' -and $failure.HResult -ceq '0x80070005' -and $failure.Correlated) 'controller correlated identity refusal'
-    $failure=ConvertFrom-OPAFast1NativeFailure 2 'OPA-FAST1/1 - Blocked Protocol 2147942487' $nonce $false
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 'OPA-FAST1/2 - Blocked Protocol 2147942487' $nonce $false
     Assert-True ($failure.Stage -ceq 'Protocol' -and $failure.HResult -ceq '0x80070057' -and -not $failure.Correlated) 'controller uncorrelated early protocol failure'
-    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/1 $('f'*32) Blocked SharedLogon 2147746069") $nonce $false
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/2 $('f'*32) Blocked NamedLogon 2147746069") $nonce $false
     Assert-True ($failure.Reason -ceq 'InvalidHelperFailureResponse' -and $null -eq $failure.Stage -and $null -eq $failure.HResult) 'controller wrong nonce discarded'
-    $failure=ConvertFrom-OPAFast1NativeFailure 2 'OPA-FAST1/1 - Blocked SharedLogon 2147746069' $nonce $false
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 'OPA-FAST1/2 - Blocked NamedLogon 2147746069' $nonce $false
     Assert-True ($failure.Reason -ceq 'InvalidHelperFailureResponse' -and $null -eq $failure.Stage) 'controller uncorrelated late failure discarded'
-    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/1 $nonce Blocked ArbitraryText 2147746069") $nonce $false
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/2 $nonce Blocked ArbitraryText 2147746069") $nonce $false
     Assert-True ($failure.Reason -ceq 'InvalidHelperFailureResponse' -and $null -eq $failure.Stage) 'controller unknown stage discarded'
-    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/1 $nonce Blocked SharedLogon 4294967296") $nonce $false
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/2 $nonce Blocked NamedLogon 4294967296") $nonce $false
     Assert-True ($failure.Reason -ceq 'InvalidHelperFailureResponse' -and $null -eq $failure.HResult) 'controller uint32 overflow discarded'
-    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/1 $nonce Blocked SharedLogon 2147746069") $nonce $true
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/2 $nonce Blocked NamedLogon 2147746069") $nonce $true
     Assert-True ($failure.Reason -ceq 'InvalidHelperOutput' -and $null -eq $failure.Stage) 'controller stderr discarded'
     $failure=ConvertFrom-OPAFast1NativeFailure (-1073741819) '' $nonce $false
     Assert-True ($failure.Reason -ceq 'NativeExitWithoutProtocol' -and $null -eq $failure.HResult) 'controller native crash no fabricated HRESULT'
-    $failure=ConvertFrom-OPAFast1NativeFailure 3 'OPA-FAST1/1 - Blocked Unexpected 0' $nonce $false
+    $failure=ConvertFrom-OPAFast1NativeFailure 3 'OPA-FAST1/2 - Blocked Unexpected 0' $nonce $false
     Assert-True ($failure.Stage -ceq 'Unexpected' -and $null -eq $failure.HResult -and -not $failure.Correlated) 'controller unexpected no fabricated HRESULT'
     $failure=ConvertFrom-OPAFast1NativeFailure 2 ('x'*257) $nonce $false
     Assert-True ($failure.Reason -ceq 'InvalidHelperOutput' -and $null -eq $failure.Stage) 'controller oversized failure discarded'
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/2 $nonce Blocked ProfileMismatch 2147500037") $nonce $false
+    Assert-True ($failure.Stage -ceq 'ProfileMismatch' -and $failure.HResult -ceq '0x80004005' -and $failure.Correlated) 'controller native profile mismatch reported'
+    $failure=ConvertFrom-OPAFast1NativeFailure 2 'OPA-FAST1/2 - Blocked ProfileEncoding 2147942487' $nonce $false
+    Assert-True ($failure.Stage -ceq 'ProfileEncoding' -and -not $failure.Correlated) 'controller invalid profile encoding reported'
     Write-Host "FAST1 PASS: $passed synthetic checks; no live Outlook/MAPI logon or Move"
 }finally{Remove-Item -LiteralPath $root -Recurse -Force}
