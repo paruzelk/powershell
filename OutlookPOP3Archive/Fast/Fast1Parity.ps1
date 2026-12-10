@@ -75,7 +75,7 @@ function Compare-Fast1CandidateSets {param([AllowEmptyCollection()][object[]]$Sa
     }
     [pscustomobject]@{SafeOnly=$sa;NativeOnly=$nb;DateMismatch=$dates;RouteMismatch=$routes;RankMismatch=$rank;Equal=($sa+$nb+$dates+$routes+$rank -eq 0)}
 }
-function Compare-Fast1Parity {param($Snapshot,[string]$Output,[string]$Nonce,[datetime]$Cutoff,[int]$BatchSize)
+function Compare-Fast1Parity {param($Snapshot,[string]$Output,[string]$Nonce,[datetime]$Cutoff,[int]$BatchSize,[string]$HistoryDirectory,[string]$SourcePst,[string]$ProfileName,[switch]$ConfirmOfflineCopy)
     if($Output.Length -gt 33555000){throw 'ParityLimit'}
     $lines=$Output.TrimEnd([char]13,[char]10) -split '\r?\n'
     if($lines.Count -lt 2 -or $lines[0] -cnotmatch ('^OPA-FAST1/3 '+$Nonce+' ParityRows (32|64) ([0-9]{1,6})$')){throw 'InvalidHelperResponse'}
@@ -115,5 +115,14 @@ function Compare-Fast1Parity {param($Snapshot,[string]$Output,[string]$Nonce,[da
     $match=$stable -and $cmp.Equal -and $rows -eq $first.Rows -and $folderCountMismatch -eq 0
     $pass=$match -and $first.Candidates.Count -gt 0
     $status=if(-not $stable){'Inconclusive'}elseif($pass){'RawSelectionMatched'}elseif($match){'NoRawCandidates'}else{'SelectionMismatch'}
-    [pscustomobject]@{Status=$status;Reason=$(if(-not $stable){'SafeSnapshotChanged'}elseif($pass){'ReadOnlyRawCandidateParity'}elseif($match){'EmptyRawCandidateSet'}else{'CandidateOrCountMismatch'});Bits=$bits;HierarchyRows=$hier;SafeFolders=$first.Folders.Count;SafeRows=$first.Rows;NativeRows=$rows;SafeCandidates=$first.Candidates.Count;NativeCandidates=$native.Count;SafeOnly=$cmp.SafeOnly;NativeOnly=$cmp.NativeOnly;DateMismatch=$cmp.DateMismatch;RouteMismatch=$cmp.RouteMismatch;RankMismatch=$cmp.RankMismatch;ExceptionalNativeRows=$exceptional;FolderCountMismatch=$folderCountMismatch;SafeStable=$stable;RawSelectionParityProven=$pass}
+    $result=[pscustomobject]@{Status=$status;Reason=$(if(-not $stable){'SafeSnapshotChanged'}elseif($pass){'ReadOnlyRawCandidateParity'}elseif($match){'EmptyRawCandidateSet'}else{'CandidateOrCountMismatch'});Bits=$bits;HierarchyRows=$hier;SafeFolders=$first.Folders.Count;SafeRows=$first.Rows;NativeRows=$rows;SafeCandidates=$first.Candidates.Count;NativeCandidates=$native.Count;SafeOnly=$cmp.SafeOnly;NativeOnly=$cmp.NativeOnly;DateMismatch=$cmp.DateMismatch;RouteMismatch=$cmp.RouteMismatch;RankMismatch=$cmp.RankMismatch;ExceptionalNativeRows=$exceptional;FolderCountMismatch=$folderCountMismatch;SafeStable=$stable;RawSelectionParityProven=$pass}
+    $history=$null
+    if($HistoryDirectory -and $match){
+        $base=[regex]::Escape([IO.Path]::GetFileNameWithoutExtension($SourcePst))
+        $parts=@(Get-ChildItem -LiteralPath ([IO.Path]::GetDirectoryName($SourcePst)) -File -ErrorAction Stop | Where-Object {$_.Name -match ('^'+$base+'\.Archive-\d{4}(?:-\d{2,})?\.pst$')})
+        foreach($part in $parts){if($part.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'RedirectedArchivePart'}}
+        $history=& (Join-Path $PSScriptRoot 'Test-OPAFastHistory.ps1') -HistoryDirectory $HistoryDirectory -OriginalSourcePst $SourcePst -SourceStoreId ([string]$Snapshot.Store.StoreID) -ProfileName $ProfileName -ExistingArchiveParts $parts.Count -ConfirmOfflineCopy:$ConfirmOfflineCopy -CompareCandidates -SafeCandidates $first.Candidates -NativeCandidates $native.ToArray() -BatchSize $BatchSize
+    }
+    $result | Add-Member NoteProperty HistoryResult $history
+    return $result
 }

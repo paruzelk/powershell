@@ -6,7 +6,11 @@ param(
     [Parameter(Mandatory=$true)][string]$SourceStoreId,
     [Parameter(Mandatory=$true)][string]$ProfileName,
     [Parameter(Mandatory=$true)][ValidateRange(0,2147483647)][int]$ExistingArchiveParts,
-    [Parameter(Mandatory=$true)][switch]$ConfirmOfflineCopy
+    [Parameter(Mandatory=$true)][switch]$ConfirmOfflineCopy,
+    [switch]$CompareCandidates,
+    [AllowEmptyCollection()][object[]]$SafeCandidates=@(),
+    [AllowEmptyCollection()][object[]]$NativeCandidates=@(),
+    [ValidateRange(1,500)][int]$BatchSize=500
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -82,7 +86,8 @@ $index=@{};$checkpoints=@{};$excluded=New-Object 'System.Collections.Generic.Has
 $held=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 $deferred=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 $threat=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-$ownIndex=0;$unknown=0
+$ownIndex=0;$unknown=0;$projection=$null;$projectedRetryCount=0;$cooldownCount=0;$terminalDeferredCount=0
+$deferredRows=@{};$heldStarted=@{};$ownIndexIds=[Collections.Generic.List[string]]::new();$unknownMode=$false
 try{
     if(-not $ConfirmOfflineCopy -or $OriginalSourcePst -notmatch '^[A-Za-z]:\\' -or [IO.Path]::GetExtension($OriginalSourcePst) -ine '.pst' -or -not $SourceStoreId.Trim() -or -not $ProfileName.Trim()){throw 'ExplicitOfflineScopeRequired'}
     $source=[IO.Path]::GetFullPath($OriginalSourcePst)
@@ -106,6 +111,7 @@ try{
         }
         if($before.ContainsKey('DuplicateIndex.jsonl')){foreach($row in @(Read-Lines 'DuplicateIndex.jsonl')){Add-IndexRow $row}}
         foreach($name in @($before.Keys)){
+            if($name -like 'Fast*'){$unknownMode=$true}
             if($name -cmatch '^(\d{8}-\d{6}-[a-f0-9]{8})\.json$'){
                 $id=$Matches[1];$tx=Read-Object (TextFile $name)
                 if((Field $tx 'TransactionId') -cne $id -or -not (Field $tx 'SourcePst') -or (Field $tx 'SchemaVersion') -cne '2.5.4'){throw 'UnknownCheckpoint'}
@@ -132,7 +138,18 @@ try{
                 if($own -and ((Field $ledger 'StoreId') -ine $SourceStoreId -or ($kind -ne 'Held' -and (Field $ledger 'Profile') -ine $ProfileName))){throw 'LedgerScopeMismatch'}
                 $rows=@((Field $ledger 'Rows'))
                 if($rows.Count -eq 0 -or ($kind -eq 'Threat' -and $rows.Count -ne 1)){throw 'InvalidLedgerRows'}
-                foreach($row in $rows){if($null -eq $row){throw 'InvalidLedgerRows'};$entry=[string](Field $row $key);if(-not $entry){throw 'MissingLedgerIdentity'};if($own){[void]$set.Add($entry);[void]$excluded.Add($entry)}}
+                foreach($row in $rows){if($null -eq $row){throw 'InvalidLedgerRows'};$entry=[string](Field $row $key);if(-not $entry){throw 'MissingLedgerIdentity'};if($own){
+                    if($CompareCandidates){
+                        if($kind -ceq 'Deferred'){
+                            if(-not $deferredRows.ContainsKey($entry)){$deferredRows[$entry]=[Collections.Generic.List[object]]::new()}
+                            [void]$deferredRows[$entry].Add($row)
+                        }elseif($kind -ceq 'Held'){
+                            if($held.Contains($entry)){throw 'RepeatedHeldIdentity'}
+                            $heldStarted[$entry]=Field $tx 'Started'
+                        }elseif($threat.Contains($entry)){throw 'RepeatedThreatIdentity'}
+                    }
+                    [void]$set.Add($entry);[void]$excluded.Add($entry)
+                }}
             }elseif($name -cnotin @('ARCH4.lease','ARCH7d.worker.lease','DuplicateIndex.json','DuplicateIndex.jsonl')){
                 # Derived caches/other historical formats are not authoritative.
                 $unknown++
@@ -146,12 +163,42 @@ try{
             if($tx.SourcePst -ine $row.SourcePst){throw 'IndexCheckpointScopeMismatch'}
             $tx.IndexCount++
             if($row.ArchiveEntryId -and -not $dest.Add($row.ArchivePst+[char]0+$row.ArchiveEntryId)){throw 'DuplicateArchiveIdentity'}
-            if($row.SourcePst -ieq $source){$ownIndex++;[void]$excluded.Add($id)}
+            if($row.SourcePst -ieq $source){$ownIndex++;[void]$ownIndexIds.Add([string]$id);[void]$excluded.Add($id)}
         }
         foreach($tx in $checkpoints.Values){if($tx.IndexCount -ne $tx.Verified){throw 'CheckpointIndexCountMismatch'}}
         if($ExistingArchiveParts -gt 0 -and -not ($before.ContainsKey('DuplicateIndex.json') -or $before.ContainsKey('DuplicateIndex.jsonl'))){$status='NeedsReview';$reason='ExistingArchivesWithoutIndex'}
         elseif($before.ContainsKey('FastHistory') -or $unknown -gt 0 -or $checkpoints.Count -gt 0 -or $index.Count -gt 0 -or $excluded.Count -gt 0 -or $ExistingArchiveParts -gt 0){$status='NeedsProofReview';$reason='StructuralScanOnly'}
         else{$status='ReadOnlyCompatible';$reason='EmptyKnownHistory'}
+
+        if($CompareCandidates){
+            if($unknownMode){throw 'UnknownFastHistory'}
+            if($status -cin @('ReadOnlyCompatible','NeedsProofReview')){
+                . (Join-Path $PSScriptRoot 'Fast1SafeHistoryPolicy.ps1')
+                . (Join-Path $PSScriptRoot 'Fast1HistoryProjection.ps1')
+                $retry=[Collections.Generic.List[string]]::new()
+                $now=[datetimeoffset]::UtcNow
+                foreach($entry in $deferredRows.Keys){
+                    # Original Safe policy is invoked only on structurally parsed ledger rows.
+                    # It does not replay underlying completed transaction proof here.
+                    foreach($row in $deferredRows[$entry]){
+                        if($null -eq (Field $row 'Reason') -or $null -eq (Field $row 'Message') -or $null -eq (Field $row 'Time')){throw 'MissingDeferredPolicyFields'}
+                    }
+                    $decision=Get-OPAARCH8c7RetryDecision -Rows $deferredRows[$entry].ToArray() -NowUtc $now
+                    if($held.Contains($entry)){
+                        if(-not $decision.MayHaveLaterTerminalDisposition){throw 'ConflictingHeldDeferred'}
+                        $stamp=[datetimeoffset]::MinValue
+                        if(-not [datetimeoffset]::TryParse([string]$heldStarted[$entry],[ref]$stamp) -or $stamp -lt $decision.NextEligibleUtc){throw 'HeldBeforeEligibleRetry'}
+                    }
+                    if($threat.Contains($entry) -and (-not $decision.MayHaveLaterTerminalDisposition -or $held.Contains($entry))){throw 'ConflictingThreatDeferred'}
+                    if($held.Contains($entry) -or $threat.Contains($entry) -or -not $decision.MayHaveLaterTerminalDisposition){$terminalDeferredCount++;continue}
+                    if($decision.Eligible){[void]$retry.Add([string]$entry)}else{$cooldownCount++}
+                }
+                foreach($entry in $held){if($threat.Contains($entry)){throw 'ConflictingHeldThreat'}}
+                $projectedRetryCount=$retry.Count
+                $referenceIds=@(Get-OPAARCH8e3SourceIndexIds -Index ([pscustomobject]@{Entries=@($index.Values | ForEach-Object {$_.Raw})}) -SourcePst $source)
+                $projection=Compare-Fast1HistoryProjection -SafeCandidates $SafeCandidates -NativeCandidates $NativeCandidates -ReferenceIndexIds $referenceIds -FastIndexIds $ownIndexIds.ToArray() -DeferredIds @($deferred) -HeldIds @($held) -ThreatIds @($threat) -RetryIds $retry.ToArray() -BatchSize $BatchSize
+            }
+        }
     }
 }catch [IO.IOException]{$status='Inconclusive';$reason='HistoryUnavailableOrLocked'}
 catch {$status='Blocked';$reason='InvalidOrUnsupportedHistory';if($_.Exception.Message -cmatch '^[A-Za-z][A-Za-z0-9]{0,63}$'){$reason=$_.Exception.Message}}
@@ -164,4 +211,16 @@ finally{
         if(-not $unchanged){$status='Inconclusive';$reason='HistoryChangedOrUnavailable'}
     }
 }
-[pscustomobject]@{Schema='OPA.Fast1.History.1';Status=$status;Reason=$reason;SnapshotUnchanged=$unchanged;CheckpointCount=$checkpoints.Count;SourceIndexCount=$ownIndex;ExclusionCount=$excluded.Count;HeldCount=$held.Count;DeferredCount=$deferred.Count;ThreatCount=$threat.Count;UnknownEntries=$unknown;FullProofValidated=$false;WriterPermit=$false;MoveInvocations=0;ProductionReady=$false}
+$result=[pscustomobject]@{Schema='OPA.Fast1.History.1';Status=$status;Reason=$reason;SnapshotUnchanged=$unchanged;CheckpointCount=$checkpoints.Count;SourceIndexCount=$ownIndex;ExclusionCount=$excluded.Count;HeldCount=$held.Count;DeferredCount=$deferred.Count;ThreatCount=$threat.Count;UnknownEntries=$unknown;FullProofValidated=$false;WriterPermit=$false;MoveInvocations=0;ProductionReady=$false}
+
+if($CompareCandidates){
+    $result | Add-Member NoteProperty RetryEligibleLedgerIds $projectedRetryCount
+    $result | Add-Member NoteProperty RetryCooldownLedgerIds $cooldownCount
+    $result | Add-Member NoteProperty TerminalDeferredLedgerIds $terminalDeferredCount
+    $valid=$unchanged -and $status -cin @('ReadOnlyCompatible','NeedsProofReview') -and $null -ne $projection
+    $result | Add-Member NoteProperty HistoryProjectionStatus $(if(-not $valid){'NotEvaluated'}elseif(-not $projection.ProjectedSetsMatch){'Mismatch'}elseif($projection.SafeProjectedCandidates -eq 0){'EmptyMatched'}else{'Matched'})
+    if($valid){foreach($prop in $projection.PSObject.Properties){$result | Add-Member NoteProperty $prop.Name $prop.Value}}
+    $result | Add-Member NoteProperty FullProofReplayPerformed $false
+    $result | Add-Member NoteProperty SafeRetrySelectorReplayed $false
+}
+$result

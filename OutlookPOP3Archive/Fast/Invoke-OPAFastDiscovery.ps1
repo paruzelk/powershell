@@ -9,7 +9,9 @@ param(
     [ValidateRange(5,120)][int]$TimeoutSeconds=45,
     [switch]$CompareSelection,
     [ValidateRange(1,120)][int]$OlderThanMonths=12,
-    [ValidateRange(1,500)][int]$BatchSize=500
+    [ValidateRange(1,500)][int]$BatchSize=500,
+    [string]$HistoryDirectory,
+    [switch]$ConfirmOfflineCopy
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -93,6 +95,7 @@ $nativeExit=$null;$nativeStage=$null;$nativeHr=$null;$nativeCorrelated=$false
 $parityResult=$null;$paritySession=$null;$safeMs=0;$nativeMs=0;$cutoff=(Get-Date).AddMonths(-$OlderThanMonths)
 try{
     if(-not $ConfirmTestDiscovery -or -not $ProfileName.Trim()){throw 'ExplicitTestDiscoveryRequired'}
+    if(($HistoryDirectory -and (-not $CompareSelection -or -not $ConfirmOfflineCopy)) -or ($ConfirmOfflineCopy -and -not $HistoryDirectory)){throw 'ExplicitOfflineScopeRequired'}
     $source=Assert-LocalFile $SourcePst '.pst'
     $exe=Assert-LocalFile $HelperPath '.exe'
     # Hold the exact executable read-only without write/delete sharing through launch and completion.
@@ -135,7 +138,7 @@ try{
         }
         if($errTask.Result.Length -gt 0){throw 'InvalidHelperOutput'}
         if($CompareSelection){
-            $parityResult=Compare-Fast1Parity -Snapshot $paritySession -Output $rawOutput -Nonce $nonce -Cutoff $cutoff -BatchSize $BatchSize
+            $parityResult=Compare-Fast1Parity -Snapshot $paritySession -Output $rawOutput -Nonce $nonce -Cutoff $cutoff -BatchSize $BatchSize -HistoryDirectory $HistoryDirectory -SourcePst $source -ProfileName $ProfileName -ConfirmOfflineCopy:$ConfirmOfflineCopy
             $bits=$parityResult.Bits;$folders=$parityResult.HierarchyRows;$nativeCorrelated=$true
         }else{
             if($rawOutput.Length -gt 256){throw 'InvalidHelperOutput'}
@@ -174,5 +177,18 @@ if($CompareSelection){
     }
     if($status -cne 'RawSelectionMatched' -and $null -ne $result.PSObject.Properties['RawSelectionParityProven']){$result.RawSelectionParityProven=$false}
     $result | Add-Member NoteProperty HistoryFilteredSelectionProven $false
+    if($HistoryDirectory){
+        $history=$null;if($null -ne $parityResult){$history=$parityResult.HistoryResult}
+        $result | Add-Member NoteProperty HistoryStatus $(if($null -eq $history){'NotEvaluated'}else{$history.Status})
+        if($null -ne $history){
+            $result | Add-Member NoteProperty HistoryReason $history.Reason
+            foreach($name in @('SnapshotUnchanged','CheckpointCount','SourceIndexCount','ExclusionCount','HeldCount','DeferredCount','ThreatCount','UnknownEntries','RetryEligibleLedgerIds','RetryCooldownLedgerIds','TerminalDeferredLedgerIds','HistoryProjectionStatus','ReferenceIndexMatches','HistoryIntersectionCount','RetryCandidates','SafeProjectedPhase','NativeProjectedPhase','SafeProjectedCandidates','NativeProjectedCandidates','SafeProjectedBatch','NativeProjectedBatch','HistorySafeOnly','HistoryNativeOnly','HistoryMetadataMismatch','HistoryRankMismatch','ProjectedSetsMatch')){
+                $prop=$history.PSObject.Properties[$name];if($null -ne $prop){$result | Add-Member NoteProperty $name $prop.Value}
+            }
+        }
+        $result | Add-Member NoteProperty HistoryProjectedParityProven ($status -ceq 'RawSelectionMatched' -and $null -ne $history -and $history.HistoryProjectionStatus -ceq 'Matched')
+        $result | Add-Member NoteProperty FullProofReplayPerformed $false
+        $result | Add-Member NoteProperty SafeRetrySelectorReplayed $false
+    }
 }
 $result

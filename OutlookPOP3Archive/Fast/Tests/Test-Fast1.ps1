@@ -69,7 +69,7 @@ function Native([string]$Command,[string]$Request,[int]$Code,[string]$Pattern,[s
     }finally{if(-not $p.HasExited){$p.Kill()};$p.Dispose()}
 }
 try{
-    foreach($name in @('Test-OPAFastHistory.ps1','Invoke-OPAFastDiscovery.ps1')){
+    foreach($name in @('Test-OPAFastHistory.ps1','Invoke-OPAFastDiscovery.ps1','Fast1HistoryProjection.ps1','Fast1SafeHistoryPolicy.ps1')){
         $path=Join-Path (Split-Path $PSScriptRoot -Parent) $name
         $b=[IO.File]::ReadAllBytes($path);$tokens=$null;$errors=$null
         [void][Management.Automation.Language.Parser]::ParseFile($path,[ref]$tokens,[ref]$errors)
@@ -217,5 +217,30 @@ try{
         $failure=ConvertFrom-OPAFast1NativeFailure 2 ("OPA-FAST1/3 $nonce Blocked $stage 2147500037") $nonce $false
         Assert-True ($failure.Stage -ceq $stage -and $failure.HResult -ceq '0x80004005' -and $failure.Correlated) ('controller direct folder failure '+$stage)
     }
+    # Structural-only fixtures: deliberately not original proof.
+    $d=New-Fixture 'historyProjection';New-Completed $d;Index $d @((New-Row))
+    $ledger=[ordered]@{Schema='2.6.5-ARCH6f3a.Deferred.1';TransactionId=$id;SourcePst=$src;StoreId='STORE1';Profile='TestProfile';Rows=@(
+        [ordered]@{EntryId='D1';Reason='FolderRouteUnavailable';Message='fixture';Time='2000-01-01T00:00:00Z'},
+        [ordered]@{EntryId='D2';Reason='AttachmentSizeUnsupported';Message='fixture';Time='2000-01-01T00:00:00Z'},
+        [ordered]@{EntryId='D3';Reason='SemanticReadUnavailable';Message='fixture';Time='2099-01-01T00:00:00Z'}
+    )}
+    Write-Text (Join-Path $d ('ARCH6-deferred-'+$id+'.jsonl')) ((Json $ledger)+[char]10)
+    $candidates=@(foreach($key in @('A1','D1','D2','D3','F1')){[pscustomobject]@{EntryID=$key;FolderId='BB';ArchiveDate=[datetime]'2020-01-01';Route='2020/Q1'}})
+    $before=@(Get-ChildItem -LiteralPath $d -File | Sort-Object Name | ForEach-Object {(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash})
+    $r=& $probe -HistoryDirectory $d @opts -CompareCandidates -SafeCandidates $candidates -NativeCandidates $candidates
+    Assert-True ($r.Status -ceq 'NeedsProofReview' -and $r.HistoryProjectionStatus -ceq 'Matched' -and $r.ReferenceIndexMatches -and $r.HistoryIntersectionCount -eq 4 -and $r.SafeProjectedCandidates -eq 1 -and $r.NativeProjectedPhase -ceq 'Ordinary') 'history ordinary candidates before retry'
+    Assert-True ($r.RetryEligibleLedgerIds -eq 1 -and $r.RetryCooldownLedgerIds -eq 1 -and $r.TerminalDeferredLedgerIds -eq 1 -and -not $r.FullProofReplayPerformed -and -not $r.WriterPermit) 'history original retry cooldown and terminal distinction'
+    $only=@($candidates | Where-Object {$_.EntryID -ne 'F1'})
+    $r=& $probe -HistoryDirectory $d @opts -CompareCandidates -SafeCandidates $only -NativeCandidates $only
+    Assert-True ($r.HistoryProjectionStatus -ceq 'Matched' -and $r.NativeProjectedPhase -ceq 'Retry' -and $r.NativeProjectedCandidates -eq 1) 'history retry only after ordinary exhaustion'
+    $r=& $probe -HistoryDirectory $d @opts -CompareCandidates -SafeCandidates @() -NativeCandidates @()
+    Assert-True ($r.HistoryProjectionStatus -ceq 'EmptyMatched' -and $r.NativeProjectedPhase -ceq 'None') 'history empty not positive proof'
+    $r=& $probe -HistoryDirectory $d @opts -CompareCandidates -SafeCandidates $candidates -NativeCandidates $only
+    Assert-True ($r.HistoryProjectionStatus -ceq 'Mismatch' -and -not $r.ProjectedSetsMatch) 'history projected mismatch'
+    $after=@(Get-ChildItem -LiteralPath $d -File | Sort-Object Name | ForEach-Object {(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash})
+    Assert-True (($before -join '|') -ceq ($after -join '|')) 'history projection source files unchanged'
+    [void][IO.Directory]::CreateDirectory((Join-Path $d 'FastHistory'))
+    $r=& $probe -HistoryDirectory $d @opts -CompareCandidates -SafeCandidates $candidates -NativeCandidates $candidates
+    Assert-True ($r.Status -ceq 'Blocked' -and $r.HistoryProjectionStatus -ceq 'NotEvaluated') 'history unknown Fast owner blocked'
     Write-Host "FAST1 PASS: $passed synthetic checks; no live Outlook/MAPI logon or Move"
 }finally{Remove-Item -LiteralPath $root -Recurse -Force}
