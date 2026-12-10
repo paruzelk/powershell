@@ -22,3 +22,11 @@ target_compile_features(OPAFast2cPilot PRIVATE cxx_std_17)
 target_compile_definitions(OPAFast2cPilot PRIVATE UNICODE _UNICODE)
 target_compile_options(OPAFast2cPilot PRIVATE /utf-8 /EHsc)
 target_link_libraries(OPAFast2cPilot PRIVATE advapi32)
+
+# FAST3a recovery binary: compile out all writable store/folder/CopyMessages code.
+add_executable(OPAFast3aObserver Native/Fast2cPilot.cpp)
+target_include_directories(OPAFast3aObserver PRIVATE "${MAPI_STUB_ROOT}/include")
+target_compile_features(OPAFast3aObserver PRIVATE cxx_std_17)
+target_compile_definitions(OPAFast3aObserver PRIVATE UNICODE _UNICODE OPA_FAST3A_OBSERVER)
+target_compile_options(OPAFast3aObserver PRIVATE /utf-8 /EHsc)
+target_link_libraries(OPAFast3aObserver PRIVATE advapi32)

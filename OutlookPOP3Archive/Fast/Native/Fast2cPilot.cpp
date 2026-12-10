@@ -115,6 +115,7 @@ void pilotSelfTest(){
     d.eligible[0].date=101;std::ostringstream changed;r=observePilot(s,d,selected,changed);if(r.unknown!=1||r.notMoved!=1)throw Failure{"PilotSelfTest",E_FAIL};
     blocked=false;try{(void)selectPilot(s,d,1);}catch(const Failure& e){blocked=std::string(e.stage)=="PilotDestinationNotEmpty";}if(!blocked)throw Failure{"PilotSelfTest",E_FAIL};
 }
+#ifndef OPA_FAST3A_OBSERVER
 Ptr<IMsgStore> openPilotWritable(SystemMapi& api,IMAPISession* session,const FolderId& expected){
     // First establish unique provider store match with the original read-only reader.
     auto verified=openPairStore(api,session,expected);
@@ -125,6 +126,7 @@ Ptr<IUnknown> openPilotWritableFolder(IMsgStore* store,const FolderId& id){
     ULONG type=0;LPUNKNOWN raw=nullptr;auto hr=store->OpenEntry(static_cast<ULONG>(id.size()),reinterpret_cast<LPENTRYID>(const_cast<BYTE*>(id.data())),nullptr,MAPI_MODIFY,&type,&raw);
     Ptr<IUnknown> folder(raw);check(hr,"PilotWritableFolder");if(!folder||type!=MAPI_FOLDER)throw Failure{"PilotWritableFolder",E_FAIL};return folder;
 }
+#endif
 std::string runPilot(const PilotRequest& p,const std::string& mode){
     const auto& r=p.pair;
     Handle outlook{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,r.pid)};verifyProcess(outlook.h,r);
@@ -146,6 +148,9 @@ std::string runPilot(const PilotRequest& p,const std::string& mode){
         std::ostringstream rows;auto observation=observePilot(s,d,p.items,rows);
         out<<"Observed "<<observation.moved<<" "<<observation.notMoved<<" "<<observation.unknown<<" "<<s.rows<<" "<<d.rows<<"\n"<<rows.str();
     }else{
+#ifdef OPA_FAST3A_OBSERVER
+        throw Failure{"Arguments",E_ACCESSDENIED};
+#else
         validatePilotPlan(s,d,p.items);
         auto ws=openPilotWritable(api,session.get(),r.store),wd=openPilotWritable(api,session.get(),r.pairDestinationStore);
         // Revalidate canonical identities on the writable objects and actual
@@ -168,6 +173,7 @@ std::string runPilot(const PilotRequest& p,const std::string& mode){
         // the exact plan/Intent before invoking --move.
         hr=static_cast<IMAPIFolder*>(wsf.get())->CopyMessages(&list,nullptr,static_cast<IMAPIFolder*>(wdf.get()),0,nullptr,MESSAGE_MOVE);
         out<<"Returned "<<static_cast<uint32_t>(hr)<<" 1\n";
+#endif
     }
     return out.str();
 }
@@ -177,7 +183,11 @@ int main(int argc,char** argv){
         if(argc!=2)throw Failure{"Arguments",E_INVALIDARG};
         std::string mode=argv[1];
         if(mode=="--selftest"){pilotSelfTest();std::cout<<"OPA-FAST2C/1 SelfTest 6\n";return 0;}
+#ifdef OPA_FAST3A_OBSERVER
+        if(mode!="--observe"&&mode!="--validate-move")throw Failure{"Arguments",E_ACCESSDENIED};
+#else
         if(mode!="--plan"&&mode!="--move"&&mode!="--observe"&&mode!="--validate-plan"&&mode!="--validate-move")throw Failure{"Arguments",E_INVALIDARG};
+#endif
         if(_setmode(_fileno(stdin),_O_BINARY)==-1)throw Failure{"InputMode",E_FAIL};
         auto p=parsePilot(std::cin,mode=="--move"||mode=="--observe"||mode=="--validate-move");nonce=p.pair.nonce;
         if(mode=="--validate-plan"||mode=="--validate-move"){std::cout<<"OPA-FAST2C/1 "<<nonce<<" Valid "<<p.items.size()<<"\n";return 0;}
