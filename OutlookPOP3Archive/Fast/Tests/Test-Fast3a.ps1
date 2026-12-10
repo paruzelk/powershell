@@ -30,7 +30,8 @@ try{
     $out=[pscustomobject]@{Schema='OPA.Fast2c.Outcome.1';Nonce=$nonce;ProviderHResult=0;Observation=$obs}
     $records=@{backup=$backup;owner=$owner;intent=$intent;return=$ret;outcome=$out}
     foreach($name in $records.Keys){Write-Fast2cEvidence (Join-Path $root ('Fast2c.'+$name+'.json')) $records[$name]}
-    [IO.File]::WriteAllText((Join-Path $root 'Fast2c-source.backup.pst'),'12345')
+    [IO.File]::WriteAllBytes((Join-Path $root 'Fast2c-source.backup.pst'),[byte[]]@(49,50,51,52,53))
+    Check ((Get-Item -LiteralPath (Join-Path $root 'Fast2c-source.backup.pst')).Length -eq 5) 'fixture backup exact byte length'
     [IO.File]::WriteAllBytes((Join-Path $root 'Fast2c.pilot.lease'),[byte[]]@())
     $snapshot=Read-Fast3aSnapshot $root
     try{
@@ -46,8 +47,11 @@ try{
     }finally{Close-Fast3aSnapshot $snapshot}
     $cli=Join-Path (Split-Path $PSScriptRoot -Parent) 'Invoke-OPAFast3aRecovery.ps1'
     $r=& $cli -PilotRoot $root
+    # Only synthetic fixture aggregate diagnostics; never real identifiers.
+    Write-Host ('FAST3a offline controller result: '+(ConvertTo-Json -InputObject $r -Compress -Depth 4))
     Check ($r.Status -ceq 'RecordedComplete' -and $r.SnapshotUnchanged -and $r.RequestHashMatched -and -not $r.LiveObservationPerformed -and -not $r.BackupHashVerifiedThisRun -and $r.MoveInvocations -eq 0 -and -not $r.NextGroupAuthorized) 'offline controller no Outlook and no backup rehash'
     $r=& $cli -PilotRoot $root -VerifyBackup
+    Write-Host ('FAST3a backup fixture result: '+(ConvertTo-Json -InputObject $r -Compress -Depth 4))
     Check ($r.Status -ceq 'Blocked' -and $r.Reason -ceq 'RecoveryBackupHash') 'optional backup verification rejects changed backup'
     $without=$records.Clone();$without.Remove('return');$without.Remove('outcome')
     $state=Get-Fast3aJournalState $without $root

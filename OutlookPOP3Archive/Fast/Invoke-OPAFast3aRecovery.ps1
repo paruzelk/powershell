@@ -63,21 +63,25 @@ function Get-PilotContext([string]$Source,[string]$Destination){
 }
 
 $root=$null;$snapshot=$null;$lease=$null;$binaryLease=$null;$backupLease=$null;$state=$null;$live=$null;$comparison=$null
-$status='Blocked';$reason='RecoveryPreflight';$snapshotUnchanged=$false;$backupVerified=$false;$processChanged=$false;$backupLengthMatched=$false;$nativeExit=$null;$nativeStage=$null;$nativeHResult=$null
+$status='Blocked';$reason='RecoveryPreflight';$recoveryStage='ResolveRoot';$failureType=$null;$snapshotUnchanged=$false;$backupVerified=$false;$processChanged=$false;$backupLengthMatched=$false;$nativeExit=$null;$nativeStage=$null;$nativeHResult=$null
 try{
     $root=Get-Fast2cLocalPath $PilotRoot $true
     if([IO.Path]::GetFileName($root) -cnotmatch '^OPA-FAST2C-[a-f0-9]{32}$'){throw 'PilotRootName'}
     if(Test-Path -LiteralPath (Join-Path $root 'OutlookPOP3Archive-Transactions')){throw 'RecoverySafeHistoryPresent'}
     # Read only, never create or truncate an original lease. A claimed FAST2c
     # root must already contain the lease. Hold it through final snapshot check.
+    $recoveryStage='AcquireLease'
     $leasePath=Join-Path $root 'Fast2c.pilot.lease'
     if(Test-Path -LiteralPath $leasePath){
         $leasePath=Get-Fast2cLocalPath $leasePath
         $lease=[IO.FileStream]::new($leasePath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)
     }
+    $recoveryStage='ReadSnapshot'
     $snapshot=Read-Fast3aSnapshot $root
+    $recoveryStage='ReplayJournal'
     $state=Get-Fast3aJournalState -Records $snapshot.Records -Root $root
     if($state.OwnerPresent -and $null -eq $lease){throw 'RecoveryLeaseMissing'}
+    $recoveryStage='CheckBackup'
     $backupPath=Get-Fast2cLocalPath (Join-Path $root 'Fast2c-source.backup.pst')
     $backupLease=[IO.FileStream]::new($backupPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
     $backupLengthMatched=$backupLease.Length -eq $state.Backup.Length
@@ -88,14 +92,17 @@ try{
         if($actual -ine $state.Backup.OriginalSha256){throw 'RecoveryBackupHash'}
         $backupVerified=$true
     }
+    $recoveryStage='JournalReplayed'
     $status=$state.JournalStatus;$reason='RecordedEvidenceOnly'
     if($Observe -and $state.IntentPresent){
+        $recoveryStage='ResolveLiveContext'
         $source=Get-Fast2cLocalPath (Join-Path $root 'Fast2c-source.pst')
         $destination=Get-Fast2cLocalPath (Join-Path $root 'Fast2c-destination.pst')
         $Year=[int]$state.Intent.Year;$Quarter=[int]$state.Intent.Quarter;$SourceFolderName=[string]$state.Intent.SourceFolderName
         $current=Get-PilotContext $source $destination
         Assert-Fast3aContextEqual $state.Intent.Context $current -AllowNewProcess
         $processChanged=([string]$current.Pid -cne [string]$state.Intent.Context.Pid -or [string]$current.Start -cne [string]$state.Intent.Context.Start)
+        $recoveryStage='VerifyObserver'
         $binary=Get-Fast2cLocalPath (Join-Path $PSScriptRoot 'OPAFast3aObserver.exe')
         $hashLines=@(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'SHA256SUMS.txt') | Where-Object {$_ -match '^[a-fA-F0-9]{64}  OPAFast3aObserver\.exe$'})
         if($hashLines.Count -ne 1){throw 'RecoveryObserverManifest'}
@@ -107,6 +114,7 @@ try{
         # original request hash was independently replayed above, unchanged.
         $nonce=[guid]::NewGuid().ToString('N')
         $request=New-Fast3aRequest -Intent $state.Intent -Context $current -Limit $state.OriginalLimit -Nonce $nonce
+        $recoveryStage='NativeObservation'
         $read=Invoke-Fast2cNative $binary '--observe' $request $TimeoutSeconds
         $nativeExit=$read.ExitCode
         if($read.ExitCode -ne 0){
@@ -115,14 +123,18 @@ try{
             }
             throw 'RecoveryObservationUnavailable'
         }
+        $recoveryStage='ValidateObservation'
         $live=ConvertFrom-Fast2cObservation $read.Output $nonce @($state.Intent.Items)
         Assert-Fast3aContextEqual $current (Get-PilotContext $source $destination)
         $comparison=Compare-Fast3aRecovery $state $live
         $status=$comparison.Status;$reason='IndependentReadOnlyObservation'
     }elseif($Observe){$reason='NoRecordedIntentToObserve'}
+    $recoveryStage='CheckSnapshot'
     $snapshotUnchanged=Test-Fast3aSnapshotUnchanged $snapshot $root
     if(-not $snapshotUnchanged){throw 'RecoveryEvidenceChanged'}
+    $recoveryStage='Completed'
 }catch{
+    $failureType=$_.Exception.GetType().Name
     $status='Blocked';$reason='RecoveryFailure'
     if($_.Exception.Message -cmatch '^[A-Za-z][A-Za-z0-9]{0,63}$'){$reason=$_.Exception.Message}
     $comparison=$null;$live=$null
@@ -132,7 +144,7 @@ try{
     Close-Fast3aSnapshot $snapshot
     if($lease){$lease.Dispose()}
 }
-$result=[ordered]@{Schema='OPA.Fast3a.Recovery.1';Status=$status;Reason=$reason;SnapshotUnchanged=$snapshotUnchanged;BackupLengthMatched=$backupLengthMatched;BackupHashVerifiedThisRun=$backupVerified;
+$result=[ordered]@{Schema='OPA.Fast3a.Recovery.1';Status=$status;Reason=$reason;RecoveryStage=$recoveryStage;FailureType=$failureType;SnapshotUnchanged=$snapshotUnchanged;BackupLengthMatched=$backupLengthMatched;BackupHashVerifiedThisRun=$backupVerified;
     JournalStatus=$(if($null -ne $state){$state.JournalStatus}else{'NotEvaluated'});
     OwnerPresent=$(if($null -ne $state){$state.OwnerPresent}else{$null});IntentPresent=$(if($null -ne $state){$state.IntentPresent}else{$null});ReturnPresent=$(if($null -ne $state){$state.ReturnPresent}else{$null});OutcomePresent=$(if($null -ne $state){$state.OutcomePresent}else{$null});
     Planned=$(if($null -ne $state){$state.Planned}else{0});OriginalLimit=$(if($null -ne $state){$state.OriginalLimit}else{$null});RequestHashMatched=($null -ne $state -and $state.RequestHashMatched);

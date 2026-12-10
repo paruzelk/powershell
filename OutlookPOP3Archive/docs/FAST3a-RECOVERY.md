@@ -9,3 +9,8 @@ FAST3a — 10.12.2026, parent 15f610a06e00a241ae295bff4b00b17a7f8eb88c. FAST2c a
 ~~~
 
 Without -Observe only inspect evidence; optional -VerifyBackup checks full backup SHA256. No new files are created in the pilot root, no journal overwrite, no Move. Keep the actual original pilot and all evidence. The current profile must be OPA-FAST2C for live observation, with both original pilot PSTs attached and backup not mounted. If Outlook has restarted, exact persisted store/root/folder IDs must still match; changed IDs block. A new result is only a diagnostic observation, not a committed recovery record or permission to archive again. If evidence is malformed or missing prerequisites, preserve it and report the result. Do not delete files to create an artificial crash case.
+
+
+## FAST3a1 CI diagnostic checkpoint
+
+FAST3a1 (10.12.2026), parent 7cead08a64e6bd61a740e0740dedcea1ed557b46. FAST3a CI [48570187256](https://github.com/paruzelk/powershell/actions/runs/48570187256) failed on both x86/x64 after successful native builds, 198 prior tests and 11 FAST3a checks. First failing assertion: 'offline controller no Outlook and no backup rehash'. No artifacts. Original output lacks controller result/reason, so exact root cause is not confirmed. FAST3a1 adds safe RecoveryStage/FailureType output and prints full aggregate synthetic controller result before original assertion; explicit 5-byte backup fixture and length assertion remove encoding ambiguity. No acceptance conditions relaxed, no Move/writer changes, no live test. CI pending; inspect controller stage/reason before declaring fix or publishing test instructions. Next FAST3a recovery acceptance remains blocked until green CI.
