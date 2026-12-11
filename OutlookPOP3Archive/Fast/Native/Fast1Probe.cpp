@@ -592,7 +592,8 @@ int main(int argc,char** argv){
         std::cout<<"OPA-FAST6D1/1 "<<nonce<<" ParityRows "<<sizeof(void*)*8<<" "<<n<<"\n"<<rows.str();return 0;
 #else
         std::cout<<"OPA-FAST1/3 "<<nonce<<" ParityRows "<<sizeof(void*)*8<<" "<<n<<"\n"<<rows.str();return 0;
-#endif}
+#endif
+        }
         if(command=="--selftest-parity-folders"){testParityFolderResolution();std::cout<<"OPA-FAST1/3 "<<nonce<<" ParityFolderTests "<<sizeof(void*)*8<<" 7\n";return 0;}
         if(command=="--selftest-profile-status"){testStatusProfile();std::cout<<"OPA-FAST1/3 "<<nonce<<" ProfileStatusTests "<<sizeof(void*)*8<<" 10\n";return 0;}
         ULONG n=command=="--probe"?discover(r):0;

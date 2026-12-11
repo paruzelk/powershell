@@ -1,5 +1,9 @@
 # PROJECT-CONTEXT — текущая точка продолжения
 
+## FAST6d1a — 11.12.2026: native preprocessor formatting correction
+
+Parent 877ddc884489d992574ae2d174f9dc0ba06a3afb; source readback identified closing brace on same line as #endif in new native conditional response branch. Move brace to its own line, no semantic change. FAST6d1 CI 48778989178 was in progress when inspected, not an observed failure. Same command and expected 615 checks/arch as FAST6d1 below. Build label FAST6d1a. No new live writer authorization.
+
 ## FAST6d1 — 11.12.2026: native metadata and live read-only allocation bridge
 
 Parent 34df545f8f11fa359610998c0bcee1a3e3d95bad; [FAST6d CI 48777780198](https://github.com/paruzelk/powershell/actions/runs/48777780198) PASS 592/arch,1184 total,20 new actual vs19 expected; x64 artifact16519328025,x86 16519168286. Multi-batch controller fixture accepted on CI, no operator repeat required. FAST6d real writer not integrated.
