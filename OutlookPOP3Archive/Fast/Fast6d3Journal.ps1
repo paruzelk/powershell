@@ -79,7 +79,14 @@ function Read-Fast6d3Ledger([string]$Directory,$Owner){
             $r=Read-Fast5Record $file.FullName
             if($r.Record.Schema -cne 'OPA.Fast6d3.Part.1' -or $r.Record.OwnerHash -cne $Owner.Hash -or $r.Record.Year -ne $year -or $r.Record.Part -ne $part -or $r.Record.ArchiveName -cne (Get-Fast6d3PartName $year $part)){throw 'Fast6d3PartEvidence'}
             $parts[$r.Record.ArchiveName]=$r
-        }elseif($file.Name -cmatch '^B-([0-9]{4})-([0-9]{4})\.json
+        }elseif($file.Name -cmatch '^B-([0-9]{4})-([0-9]{4})\.json$'){
+            $year=[int]$Matches[1];$part=[int]$Matches[2]
+            $r=Read-Fast5Record $file.FullName
+            if($r.Record.Schema -cne 'OPA.Fast6d3.PartBinding.1' -or $r.Record.OwnerHash -cne $Owner.Hash -or $r.Record.ArchiveName -cne (Get-Fast6d3PartName $year $part)){throw 'Fast6d3PartBindingScope'}
+            Assert-Fast2cHex $r.Record.StoreId;Assert-Fast2cHex $r.Record.RootId
+            if($r.Record.StoreId -ieq $Owner.Record.Store){throw 'Fast6d3SameStore'}
+            $bindings[$r.Record.ArchiveName]=$r
+        }elseif(-not $known.ContainsKey($file.Name)){throw 'Fast6d3JournalEntry'}
     }
     foreach($name in $bindings.Keys){
         if(-not $parts.ContainsKey($name) -or $bindings[$name].Record.PartHash -cne $parts[$name].Hash){throw 'Fast6d3PartBindingHash'}
@@ -92,38 +99,6 @@ function Read-Fast6d3Ledger([string]$Directory,$Owner){
         if($binding.StoreId -cne $r.Record.Context.DestinationStore -or $binding.RootId -cne $r.Record.Context.DestinationRoot){throw 'Fast6d3ClaimPartIdentity'}
     }
     [pscustomobject]@{Sequence=$sequence;PreviousHash=$previous;Pending=$pending;Ids=$ids;Keys=$keys;ArchiveIds=$archives;Parts=$parts;Bindings=$bindings;Moved=$moved;NotMoved=$notMoved}
-}
-function Open-Fast6d3RecoveryGuard([string]$Path){
-    if(Test-Path -LiteralPath $Path){[void](Get-Fast2cLocalPath $Path)}
-    $stream=[IO.FileStream]::new($Path,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
-    try{
-        if($stream.Length -eq 0){
-            $bytes=[Text.Encoding]::ASCII.GetBytes("OPA-FAST6D3-RECOVERY"+[char]10)
-            $stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)
-        }
-        return $stream
-    }catch{$stream.Dispose();throw}
-}
-function Write-Fast6d3Receipt($Paths,$Claim,$Return,$Observation){
-    Assert-Fast3aObservation $Observation @($Claim.Record.Items)
-    if($Observation.Unknown -ne 0){throw 'Fast6d3RecoveryUnknown'}
-    $returnHash=if($null -eq $Return){''}else{$Return.Hash}
-    Write-Fast5Record $Paths.Receipt ([ordered]@{Schema='OPA.Fast6d3.Receipt.1';IntentHash=$Claim.Hash;ReturnHash=$returnHash;ObservationSource='IndependentProcess';Observation=$Observation;Utc=[datetime]::UtcNow.ToString('o')})
-}
-){
-            $year=[int]$Matches[1];$part=[int]$Matches[2]
-            $r=Read-Fast5Record $file.FullName
-            if($r.Record.Schema -cne 'OPA.Fast6d3.PartBinding.1' -or $r.Record.OwnerHash -cne $Owner.Hash -or $r.Record.ArchiveName -cne (Get-Fast6d3PartName $year $part)){throw 'Fast6d3PartBindingScope'}
-            Assert-Fast2cHex $r.Record.StoreId;Assert-Fast2cHex $r.Record.RootId
-            if($r.Record.StoreId -ieq $Owner.Record.Store){throw 'Fast6d3SameStore'}
-            $bindings[$r.Record.ArchiveName]=$r
-        }elseif(-not $known.ContainsKey($file.Name)){throw 'Fast6d3JournalEntry'}
-    }
-    foreach($file in $intents){
-        $r=Read-Fast5Record $file.FullName
-        if(-not $parts.ContainsKey($r.Record.ArchiveName)){throw 'Fast6d3ClaimPartMissing'}
-    }
-    [pscustomobject]@{Sequence=$sequence;PreviousHash=$previous;Pending=$pending;Ids=$ids;Keys=$keys;ArchiveIds=$archives;Parts=$parts;Moved=$moved;NotMoved=$notMoved}
 }
 function Open-Fast6d3RecoveryGuard([string]$Path){
     if(Test-Path -LiteralPath $Path){[void](Get-Fast2cLocalPath $Path)}

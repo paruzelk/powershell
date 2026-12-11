@@ -1,5 +1,9 @@
 # PROJECT-CONTEXT — текущая точка продолжения
 
+## FAST6d3b — 11.12.2026: repair literal PowerShell regex replacements
+
+Parent 30ed66e48cfd15274c6700fa853a7c83e5f126af; [FAST6d3a CI 48786504835](https://github.com/paruzelk/powershell/actions/runs/48786504835) FAIL x86/x64, C++ and all637 prior checks per arch PASS, new journal parse error UnexpectedToken before FAST6d3 tests. Source inspection found regex end anchor followed by single quote expanded as replacement-string suffix token, inserting duplicated script tails in journal and controller. Reconstruct both files from clean FAST6d3 parent with literal callback replacements and verify single definitions and complete anchors. Preserve intended FAST6d3a binding and skip behavior; no guard weakened, tests unchanged. Expected24 new checks/arch (661/arch,1322 total), actual pending. No live pilot until CI passes. SAFE-STABLE/RDS unchanged.
+
 ## FAST6d3a — 11.12.2026: archive identity pinning and recovery attach
 
 Parent 62d9a4d19568c73c7e3d6af5620939d6e9b70fa4; FAST6d3 CI 48786113394 was in progress at source review, no acceptance claimed. Persist separate create-new part StoreID/RootID binding chained to owned part record; replay verifies all claims match bound destination; fail closed on missing bound files or changed archive identity, never replace a lost bound PST. Recovery may reattach already existing owned exact path (no creation of PST/folders after claim); validate local non-reparse file before attaching. Record aggregate skip reason counts and stop on session change or durable part binding failure. Three additional checks, expected24 FAST6d3/arch,661/arch,1322 total, actual pending. Same operator command as FAST6d3 below. Pilot scope only, real execution not yet tested, no production permission.
