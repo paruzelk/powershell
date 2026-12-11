@@ -49,12 +49,22 @@ try{
     $req=New-Fast5Request -Intent $claim -Context $ctx -Limit 500 -Nonce $claim.Nonce
     $claim.RequestSha256=Get-Fast2cHash ([Text.Encoding]::ASCII.GetBytes($req))
     Check ((Assert-Fast5Intent $claim $state 2 $ledger.PreviousHash $ledger) -ceq $req) '500 claim exact request hash'
-    $bad=$req -split [string][char]10;$bad[13]='501';$badRequest=$bad -join [string][char]10
+    # Invalid limit is rejected before the parser consumes count/items.
+    # Supply only the small complete prefix necessary for that decision.
+    # A large unused body can race native exit and break the stdin pipe.
+    $parts=$req -split [string][char]10
+    Check ($parts[13] -ceq '500' -and $parts[14] -ceq '500') 'limit and count field positions'
+    $bad=@($parts[0..13]);$bad[13]='501'
+    $badRequest=($bad -join [string][char]10)+[char]10
+    $badCount=@($parts[0..14]);$badCount[14]='501'
+    $badCountRequest=($badCount -join [string][char]10)+[char]10
     foreach($helper in @($WriterHelper,$ObserverHelper)){
         $r=Invoke-Fast2cNative $helper '--validate-move' $req 15
         Check ($r.ExitCode -eq 0 -and $r.Output.Trim() -ceq ("OPA-FAST2C/1 "+$claim.Nonce+" Valid 500")) ('native 500 protocol '+[IO.Path]::GetFileName($helper))
         $r=Invoke-Fast2cNative $helper '--validate-move' $badRequest 15
-        Check ($r.ExitCode -ne 0) ('501 limit rejected '+[IO.Path]::GetFileName($helper))
+        Check ($r.ExitCode -eq 2 -and $r.Output.Trim() -ceq 'OPA-FAST2C/1 - Blocked PilotBounds 2147942487') ('501 limit rejected '+[IO.Path]::GetFileName($helper))
+        $r=Invoke-Fast2cNative $helper '--validate-move' $badCountRequest 15
+        Check ($r.ExitCode -eq 2 -and $r.Output.Trim() -ceq 'OPA-FAST2C/1 - Blocked PilotBounds 2147942487') ('501 item count rejected '+[IO.Path]::GetFileName($helper))
     }
     $empty=[pscustomobject]@{LowerFileTime=100;UpperFileTime=1000;Items=@()}
     $filtered=New-Fast5FilteredRequest $empty $ctx 500 $nonce $ledger $claim.RunId
