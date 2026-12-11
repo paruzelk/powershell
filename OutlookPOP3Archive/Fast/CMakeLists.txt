@@ -111,3 +111,11 @@ endforeach()
 target_compile_definitions(OPAFast6d2Writer PRIVATE OPA_FAST3B_WRITER)
 # Preserve observer's compile-time denial of all writable MAPI operations.
 target_compile_definitions(OPAFast6d2Observer PRIVATE OPA_FAST3A_OBSERVER)
+
+# FAST6d4: multi-route preclaim host, read-only, no writer code.
+add_executable(OPAFast6d4Host Native/Fast6d4Host.cpp)
+target_include_directories(OPAFast6d4Host PRIVATE "${MAPI_STUB_ROOT}/include")
+target_compile_features(OPAFast6d4Host PRIVATE cxx_std_17)
+target_compile_definitions(OPAFast6d4Host PRIVATE UNICODE _UNICODE OPA_FAST4 OPA_FAST5 OPA_FAST5B OPA_FAST5C OPA_FAST3A_OBSERVER OPA_FAST5D_HOST OPA_FAST6D2)
+target_compile_options(OPAFast6d4Host PRIVATE /utf-8 /EHsc)
+target_link_libraries(OPAFast6d4Host PRIVATE advapi32)
