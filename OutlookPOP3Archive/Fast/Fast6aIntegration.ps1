@@ -45,7 +45,7 @@ function Assert-Fast6aHostReceipt($Intent,$Returned,$Receipt,$PreviousIntent,$Pr
 function Get-Fast6aLedger([string]$Directory,$Snapshot,$State){
     $ledger=Get-Fast5Ledger $Directory $Snapshot $State
     if($null -eq $ledger){return $null}
-    $legacy=0;$independent=0;$host=0;$previousIntent=$null;$previousReceipt=$null
+    $legacy=0;$independent=0;$hostCount=0;$previousIntent=$null;$previousReceipt=$null
     for($n=1;$n -le $ledger.Completed;$n++){
         $intent=Read-Fast5Record (Get-Fast3bPath $Directory $n 'intent')
         $receipt=Read-Fast5Record (Get-Fast3bPath $Directory $n 'receipt')
@@ -57,14 +57,14 @@ function Get-Fast6aLedger([string]$Directory,$Snapshot,$State){
                 if($null -eq $previousIntent -or $null -eq $previousReceipt){throw 'Fast6aMissingCalibration'}
                 $returned=Read-Fast5Record (Get-Fast3bPath $Directory $n 'return')
                 Assert-Fast6aHostReceipt $intent $returned $receipt $previousIntent $previousReceipt
-                $host++
+                $hostCount++
             }
         }
         $previousIntent=$intent;$previousReceipt=$receipt
     }
     $ledger | Add-Member NoteProperty LegacyReceiptCount $legacy
     $ledger | Add-Member NoteProperty IndependentReceiptCount $independent
-    $ledger | Add-Member NoteProperty HostReceiptCount $host
-    $ledger | Add-Member NoteProperty ReceiptProvenanceReplayValidated ($legacy+$independent+$host -eq $ledger.Completed)
+    $ledger | Add-Member NoteProperty HostReceiptCount $hostCount
+    $ledger | Add-Member NoteProperty ReceiptProvenanceReplayValidated ($legacy+$independent+$hostCount -eq $ledger.Completed)
     return $ledger
 }

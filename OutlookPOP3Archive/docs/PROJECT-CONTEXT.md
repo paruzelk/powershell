@@ -1,5 +1,9 @@
 # PROJECT-CONTEXT — текущая точка продолжения
 
+## FAST6a1 — 11.12.2026: preflight replay counter correction
+
+Parent f4997934d6b03c491b9dcb92c26bb3cca2b11935. Developer source review identified PowerShell case-insensitive collision of local $host with read-only automatic $Host in Get-Fast6aLedger. Rename only that counter to $hostCount; add one synthetic invocation of actual replay loop with fixture readers and stub host receipt validation, in addition to original provenance and mode tests. Original FAST6a CI status not yet verified; this is a source-review fix, not an observed CI failure. Expected 29 added checks, 479/arch, 958 total. OPA_FAST_BUILD=FAST6a1. Same read-only command and expected real results as FAST6a below; no Safe or native runtime changes. Full persistent fence remains unproven.
+
 ## FAST6a — 11.12.2026: integration admission and full receipt provenance replay
 
 Parent f544ace6eb15751f29150072cd00596d180ee79e; [FAST5i CI 48764728813](https://github.com/paruzelk/powershell/actions/runs/48764728813) PASS 450/arch, 900 total, artifacts x64 16512491041, x86 16512910549. Operator real AuditCompleted/PersistedHostReceiptIndependentlyConfirmed, seq17, planned3/independently moved3, provenance/match/confirmed True, eligible2, continuation17 groups/1216 moved plus original10, original snapshot/ledger content/metadata unchanged, 2 read-only processes, total4514.16ms, 0 Move/journal writes, no writer permit. FAST5h/i bounded experiment accepted, do not repeat. Not a comparable Safe/Fast throughput or production/RDS acceptance; actual persistent old-Safe fence and full routing remain unresolved.

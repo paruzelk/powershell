@@ -37,4 +37,22 @@ $c=[IO.File]::ReadAllText((Join-Path (Split-Path $PSScriptRoot -Parent) 'Invoke-
 Check ($c.Contains('Get-Fast6aLedger') -and $c.Contains('Get-Fast6aModeDecision')) 'preflight invokes replay and policy'
 Check ($c.Contains('-SharedLeaseHeld $false -PersistentFenceProven $false') -and $c.Contains("ModeDecision='Blocked'")) 'pilot not a live shared fence'
 Check ($c.Contains('NativeProcesses=0;MoveInvocations=0;WriterPermit=$false;JournalWrites=0') -and -not $c.Contains('Write-Fast5Record')) 'no native process or writes'
+# Exercise the actual replay loop in a child scope with synthetic readers.
+& {
+    function Get-Fast5Ledger { [pscustomobject]@{Completed=3} }
+    function Get-Fast3bPath($Directory,$Sequence,$Kind){ "$Sequence.$Kind" }
+    function Read-Fast5Record($Path){
+        $parts=$Path.Split('.');$n=[int]$parts[0]
+        if($parts[1] -ceq 'intent'){return (Receipt @{Sequence=$n})}
+        if($parts[1] -ceq 'return'){return (Receipt @{Sequence=$n})}
+        if($n -eq 1){return (Receipt @{Kind='Normal'})}
+        if($n -eq 2){return (Receipt @{ObservationSource='IndependentProcess'})}
+        return (Receipt $hostRecord)
+    }
+    function Assert-Fast6aHostReceipt($Intent,$Returned,$Receipt,$PreviousIntent,$PreviousReceipt){
+        if($Intent.Record.Sequence -ne 3 -or $PreviousIntent.Record.Sequence -ne 2 -or $Returned.Record.Sequence -ne 3){throw 'FixtureReplayCorrelation'}
+    }
+    $replay=Get-Fast6aLedger 'synthetic' $null $null
+    Check ($replay.ReceiptProvenanceReplayValidated -and $replay.LegacyReceiptCount -eq 1 -and $replay.IndependentReceiptCount -eq 1 -and $replay.HostReceiptCount -eq 1) 'actual replay loop counts all sources'
+}
 Write-Host "FAST6a PASS: $passed synthetic checks; no live Outlook/MAPI logon or Move"
