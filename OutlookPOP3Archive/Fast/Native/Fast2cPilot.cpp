@@ -519,6 +519,7 @@ HANDLE claimFast3b(const std::string& encoded){
     return h;
 }
 #endif
+#ifndef OPA_FAST5D_HOST
 int main(int argc,char** argv){
     std::string nonce="-";
     try{
@@ -603,3 +604,5 @@ int main(int argc,char** argv){
     }catch(const Failure& e){std::cout<<"OPA-FAST2C/1 "<<nonce<<" Blocked "<<e.stage<<" "<<static_cast<uint32_t>(e.hr)<<"\n";return 2;}
     catch(...){std::cout<<"OPA-FAST2C/1 "<<nonce<<" Blocked Unexpected 0\n";return 3;}
 }
+
+#endif // OPA_FAST5D_HOST
