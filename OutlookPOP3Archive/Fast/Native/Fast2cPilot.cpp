@@ -3,6 +3,16 @@
 #include "Fast1Probe.cpp"
 #undef main
 #include <map>
+#include <chrono>
+#ifdef OPA_FAST5
+constexpr ULONG PilotMaxGroup=500;
+constexpr size_t PilotCountDigits=3;
+constexpr uint64_t PilotMaxPrior=250010;
+#else
+constexpr ULONG PilotMaxGroup=10;
+constexpr size_t PilotCountDigits=2;
+constexpr uint64_t PilotMaxPrior=10010;
+#endif
 struct PilotItem {FolderId id,key;uint64_t date;};
 struct PilotTable {
     std::set<FolderId> ids;
@@ -20,11 +30,11 @@ PilotRequest parsePilot(std::istream& in,bool planned,bool filtered=false){
     std::istringstream pairInput(base.str());
     auto r=parse(pairInput,false,true);
     if(r.profile!=L"OPA-FAST2C")throw Failure{"PilotProfile",E_ACCESSDENIED};
-    auto lower=number(line(in,20)),upper=number(line(in,20)),limit=number(line(in,2));
-    if(!lower||upper<=lower||upper>915148800000000000ULL||limit<1||limit>10)throw Failure{"PilotBounds",E_INVALIDARG};
+    auto lower=number(line(in,20)),upper=number(line(in,20)),limit=number(line(in,PilotCountDigits));
+    if(!lower||upper<=lower||upper>915148800000000000ULL||limit<1||limit>PilotMaxGroup)throw Failure{"PilotBounds",E_INVALIDARG};
     std::vector<PilotItem> items;std::set<FolderId> ids,keys;
     if(planned){
-        auto count=number(line(in,2));if(!count||count>limit)throw Failure{"PilotBounds",E_INVALIDARG};
+        auto count=number(line(in,PilotCountDigits));if(!count||count>limit)throw Failure{"PilotBounds",E_INVALIDARG};
         for(uint64_t i=0;i<count;++i){
             auto id=hex(line(in,8192)),key=hex(line(in,8192));auto date=number(line(in,20));
             if(date<lower||date>=upper||!ids.insert(id).second||!keys.insert(key).second)throw Failure{"PilotPlan",E_INVALIDARG};
@@ -34,7 +44,7 @@ PilotRequest parsePilot(std::istream& in,bool planned,bool filtered=false){
     std::vector<Fast4Prior> prior;
 #ifdef OPA_FAST4
     if(filtered){
-        const auto count=number(line(in,6));if(count>10010)throw Failure{"Fast4PriorLimit",E_INVALIDARG};
+        const auto count=number(line(in,6));if(count>PilotMaxPrior)throw Failure{"Fast4PriorLimit",E_INVALIDARG};
         size_t bytes=0;std::set<FolderId> priorIds,priorKeys;
         for(uint64_t i=0;i<count;++i){
             auto id=hex(line(in,8192)),key=hex(line(in,8192));auto date=number(line(in,20));auto retry=line(in,1);
@@ -128,18 +138,39 @@ void fast4SelfTest(){
     if(r.history!=1)throw Failure{"Fast4SelfTest",E_FAIL};
 }
 #endif
+#ifdef OPA_FAST5
+using PilotIndex=std::map<FolderId,const PilotItem*>;
+PilotIndex makePilotIndex(const PilotTable& t){
+    PilotIndex result;
+    for(const auto& row:t.eligible){if(!result.emplace(row.id,&row).second)throw Failure{"PilotDuplicateEligibleId",E_FAIL};}
+    return result;
+}
+bool indexedPilotMatch(const PilotIndex& index,const FolderId& id,const FolderId& key,uint64_t date){
+    auto it=index.find(id);return it!=index.end()&&it->second->key==key&&it->second->date==date;
+}
+#endif
 void validatePilotPlan(const PilotTable& s,const PilotTable& d,const std::vector<PilotItem>& items){
 #ifndef OPA_FAST3B_WRITER
     if(d.rows!=0)throw Failure{"PilotDestinationNotEmpty",E_ACCESSDENIED};
 #endif
+#ifdef OPA_FAST5
+    auto index=makePilotIndex(s);
+#endif
     for(const auto& row:items){
+#ifdef OPA_FAST5
+        if(d.keys.count(row.key)||!uniqueSource(s,row)||!indexedPilotMatch(index,row.id,row.key,row.date))
+#else
         if(d.keys.count(row.key)||!uniqueSource(s,row)||!std::any_of(s.eligible.begin(),s.eligible.end(),[&](const PilotItem& current){return current.id==row.id&&current.key==row.key&&current.date==row.date;}))
+#endif
             throw Failure{"PilotPlanChanged",E_ACCESSDENIED};
     }
 }
 struct PilotObservation {ULONG moved=0,notMoved=0,unknown=0;};
 PilotObservation observePilot(const PilotTable& s,const PilotTable& d,const std::vector<PilotItem>& items,std::ostringstream& report){
     PilotObservation r;
+#ifdef OPA_FAST5
+    auto siIndex=makePilotIndex(s),diIndex=makePilotIndex(d);
+#endif
     for(const auto& item:items){
         const auto si=s.keys.find(item.key),di=d.keys.find(item.key);
         bool sourceAbsent=!s.ids.count(item.id)&&si==s.keys.end();
@@ -147,12 +178,20 @@ PilotObservation observePilot(const PilotTable& s,const PilotTable& d,const std:
         if(sourceAbsent&&!destAbsent&&di->second.size()==1){
             const auto& id=di->second[0];
             // Corroborate exact received timestamp and ordinary class.
+#ifdef OPA_FAST5
+            if(indexedPilotMatch(diIndex,id,item.key,item.date)){
+#else
             if(std::any_of(d.eligible.begin(),d.eligible.end(),[&](const PilotItem& row){return row.id==id&&row.key==item.key&&row.date==item.date;})){
+#endif
                 ++r.moved;SBinary b{};b.cb=static_cast<ULONG>(id.size());b.lpb=const_cast<BYTE*>(id.data());
                 report<<"M "<<hexId(b)<<"\n";continue;
             }
         }
+#ifdef OPA_FAST5
+        if(uniqueSource(s,item)&&destAbsent&&indexedPilotMatch(siIndex,item.id,item.key,item.date)){
+#else
         if(uniqueSource(s,item)&&destAbsent&&std::any_of(s.eligible.begin(),s.eligible.end(),[&](const PilotItem& row){return row.id==item.id&&row.key==item.key&&row.date==item.date;})){
+#endif
             ++r.notMoved;report<<"N\n";
         }else{++r.unknown;report<<"U\n";}
     }
@@ -192,7 +231,36 @@ Ptr<IUnknown> openPilotWritableFolder(IMsgStore* store,const FolderId& id){
     Ptr<IUnknown> folder(raw);check(hr,"PilotWritableFolder");if(!folder||type!=MAPI_FOLDER)throw Failure{"PilotWritableFolder",E_FAIL};return folder;
 }
 #endif
+#ifdef OPA_FAST5
+using Fast5Clock=std::chrono::steady_clock;
+uint64_t fast5Us(Fast5Clock::time_point start){
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(Fast5Clock::now()-start).count());
+}
+void fast5SelfTest(){
+    PilotTable s,d;std::vector<PilotItem> items;
+    for(unsigned i=0;i<500;++i){
+        FolderId id{BYTE(i&255),BYTE(i>>8),1},key{BYTE(i&255),BYTE(i>>8),2};
+        PilotItem item{id,key,100+i};items.push_back(item);s.ids.insert(id);s.keys[key]={id};s.eligible.push_back(item);++s.rows;
+    }
+    validatePilotPlan(s,d,items);
+    auto selection=selectFast4(s,d,{},500);if(selection.items.size()!=500||selection.ready!=500)throw Failure{"Fast5SelfTest",E_FAIL};
+    for(unsigned i=0;i<499;++i){
+        const auto& item=items[i];FolderId id{BYTE(i&255),BYTE(i>>8),3};
+        s.ids.erase(item.id);s.keys.erase(item.key);--s.rows;d.ids.insert(id);d.keys[item.key]={id};d.eligible.push_back({id,item.key,item.date});++d.rows;
+    }
+    s.eligible={items.back()};
+    std::ostringstream report;auto observation=observePilot(s,d,items,report);
+    if(observation.moved!=499||observation.notMoved!=1||observation.unknown)throw Failure{"Fast5SelfTest",E_FAIL};
+    d.eligible[0].date++;std::ostringstream changed;observation=observePilot(s,d,items,changed);
+    if(observation.moved!=498||observation.notMoved!=1||observation.unknown!=1)throw Failure{"Fast5SelfTest",E_FAIL};
+}
+#endif
 std::string runPilot(const PilotRequest& p,const std::string& mode){
+#ifdef OPA_FAST5
+    auto phase=Fast5Clock::now();
+    uint64_t contextUs=0,tablesUs=0,writableUs=0,actionUs=0;
+    unsigned scanCount=0;
+#endif
     const auto& r=p.pair;
     Handle outlook{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,r.pid)};verifyProcess(outlook.h,r);
     SystemMapi api;Init init(api);LPMAPISESSION raw=nullptr;auto profile=r.profile;
@@ -204,14 +272,32 @@ std::string runPilot(const PilotRequest& p,const std::string& mode){
     auto source=openPairStore(api,session.get(),r.store),dest=openPairStore(api,session.get(),r.pairDestinationStore);
     auto sf=openPairFolder(api,session.get(),source.get(),r.store,r.root,r.pairSourceFolder);
     auto df=openPairFolder(api,session.get(),dest.get(),r.pairDestinationStore,r.pairDestinationRoot,r.pairDestinationFolder);
+#ifdef OPA_FAST5
+    contextUs=fast5Us(phase);
+    PilotTable s,d;
+    if(mode!="--move"){
+        phase=Fast5Clock::now();
+        s=scanPilot(api,static_cast<IMAPIFolder*>(sf.get()),p.lower,p.upper,true);
+        d=scanPilot(api,static_cast<IMAPIFolder*>(df.get()),p.lower,p.upper);
+        tablesUs+=fast5Us(phase);scanCount+=2;
+    }
+    phase=Fast5Clock::now();
+#else
     auto s=scanPilot(api,static_cast<IMAPIFolder*>(sf.get()),p.lower,p.upper,true),d=scanPilot(api,static_cast<IMAPIFolder*>(df.get()),p.lower,p.upper);
+#endif
     verifyProcess(outlook.h,r);std::ostringstream out;
+#ifdef OPA_FAST5
+    auto timing=[&](){out<<"Timing "<<contextUs<<" "<<tablesUs<<" "<<writableUs<<" "<<actionUs<<" "<<scanCount<<"\n";};
+#endif
 #ifdef OPA_FAST4
     if(mode=="--plan-filtered"){
         auto selected=selectFast4(s,d,p.prior,p.limit);
         out<<"Plan "<<selected.items.size()<<"\n";
         for(const auto& item:selected.items)out<<pilotHex(item.id)<<" "<<pilotHex(item.key)<<" "<<item.date<<"\n";
         out<<"Skips "<<s.missingKeys<<" "<<s.unsupported<<" "<<s.missingDates<<" "<<selected.duplicate<<" "<<selected.collision<<" "<<selected.history<<" "<<selected.ready<<"\n";
+#ifdef OPA_FAST5
+        actionUs=fast5Us(phase);timing();
+#endif
         return out.str();
     }
 #endif
@@ -225,7 +311,11 @@ std::string runPilot(const PilotRequest& p,const std::string& mode){
 #ifdef OPA_FAST3A_OBSERVER
         throw Failure{"Arguments",E_ACCESSDENIED};
 #else
+#ifndef OPA_FAST5
         validatePilotPlan(s,d,p.items);
+#else
+        phase=Fast5Clock::now();
+#endif
         auto ws=openPilotWritable(api,session.get(),r.store),wd=openPilotWritable(api,session.get(),r.pairDestinationStore);
         // Revalidate canonical identities on the writable objects and actual
         // ancestry by reopening within the same store before the sole call.
@@ -238,17 +328,38 @@ std::string runPilot(const PilotRequest& p,const std::string& mode){
         auto sw=inspectParityFolder(api,session.get(),ws.get(),static_cast<IMAPIFolder*>(wsf.get()),r.pairSourceFolder,r.store,{},true);
         auto dw=inspectParityFolder(api,session.get(),wd.get(),static_cast<IMAPIFolder*>(wdf.get()),r.pairDestinationFolder,r.pairDestinationStore,{},true);
         if(sr.key!=sw.key||dr.key!=dw.key)throw Failure{"PilotWritableIdentity",E_ACCESSDENIED};
+#ifdef OPA_FAST5
+        writableUs=fast5Us(phase);
+        phase=Fast5Clock::now();
+        s=scanPilot(api,static_cast<IMAPIFolder*>(wsf.get()),p.lower,p.upper,true);
+        d=scanPilot(api,static_cast<IMAPIFolder*>(wdf.get()),p.lower,p.upper);
+        tablesUs+=fast5Us(phase);scanCount+=2;
+        phase=Fast5Clock::now();
+        validatePilotPlan(s,d,p.items);
+        writableUs+=fast5Us(phase);
+#else
         validatePilotPlan(scanPilot(api,static_cast<IMAPIFolder*>(wsf.get()),p.lower,p.upper,true),scanPilot(api,static_cast<IMAPIFolder*>(wdf.get()),p.lower,p.upper),p.items);
+#endif
         std::vector<SBinary> ids;ids.reserve(p.items.size());
         for(const auto& item:p.items){SBinary b{};b.cb=static_cast<ULONG>(item.id.size());b.lpb=const_cast<BYTE*>(item.id.data());ids.push_back(b);}
         ENTRYLIST list{};list.cValues=static_cast<ULONG>(ids.size());list.lpbin=ids.data();
         verifyProcess(outlook.h,r);
         // Single group, never retry. The controller must already have flushed
         // the exact plan/Intent before invoking --move.
+#ifdef OPA_FAST5
+        phase=Fast5Clock::now();
+#endif
         hr=static_cast<IMAPIFolder*>(wsf.get())->CopyMessages(&list,nullptr,static_cast<IMAPIFolder*>(wdf.get()),0,nullptr,MESSAGE_MOVE);
+#ifdef OPA_FAST5
+        actionUs=fast5Us(phase);
+#endif
         out<<"Returned "<<static_cast<uint32_t>(hr)<<" 1\n";
 #endif
     }
+#ifdef OPA_FAST5
+    if(mode!="--move")actionUs=fast5Us(phase);
+    timing();
+#endif
     return out.str();
 }
 #ifdef OPA_FAST3B_WRITER
@@ -280,6 +391,9 @@ int main(int argc,char** argv){
 #else
         if(argc!=2)throw Failure{"Arguments",E_INVALIDARG};
         std::string mode=argv[1];
+#endif
+#ifdef OPA_FAST5
+        if(mode=="--selftest-fast5"){fast5SelfTest();std::cout<<"OPA-FAST5 SelfTest 3\n";return 0;}
 #endif
 #ifdef OPA_FAST4
         if(mode=="--selftest-fast4"){fast4SelfTest();std::cout<<"OPA-FAST4 SelfTest 3\n";return 0;}
