@@ -1,4 +1,4 @@
-name: OutlookPOP3Archive FAST5i independent persisted receipt audit Windows
+name: OutlookPOP3Archive FAST6a integration admission and receipt replay Windows
 on:
   push:
     branches: [feature/outlookpop3archive-2.6.5-fast]
@@ -12,10 +12,10 @@ permissions:
   contents: read
 env:
   # Update this single build label for every new Fast build; do not append the commit SHA to artifact names.
-  OPA_FAST_BUILD: FAST5i
+  OPA_FAST_BUILD: FAST6a
 jobs:
   fast1:
-    name: FAST5i ${{ matrix.arch }} build and synthetic checks
+    name: FAST6a ${{ matrix.arch }} build and synthetic checks
     runs-on: windows-2022
     timeout-minutes: 20
     strategy:
@@ -83,13 +83,14 @@ jobs:
           & ./OutlookPOP3Archive/Fast/Tests/Test-Fast5g.ps1
           & ./OutlookPOP3Archive/Fast/Tests/Test-Fast5h.ps1
           & ./OutlookPOP3Archive/Fast/Tests/Test-Fast5i.ps1
+          & ./OutlookPOP3Archive/Fast/Tests/Test-Fast6a.ps1
       - name: Stage isolated diagnostic artifact and hashes
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
           New-Item -ItemType Directory -Path _fastartifact | Out-Null
           Copy-Item _fastbuild/Release/OPAFast1Probe.exe,_fastbuild/Release/OPAFast2cPilot.exe,_fastbuild/Release/OPAFast3aObserver.exe,_fastbuild/Release/OPAFast3bWriter.exe,_fastbuild/Release/OPAFast4Writer.exe,_fastbuild/Release/OPAFast4Observer.exe,_fastbuild/Release/OPAFast5Writer.exe,_fastbuild/Release/OPAFast5Observer.exe,_fastbuild/Release/OPAFast5bWriter.exe,_fastbuild/Release/OPAFast5bObserver.exe,_fastbuild/Release/OPAFast5cObserver.exe,_fastbuild/Release/OPAFast5dHost.exe _fastartifact/
-          Copy-Item OutlookPOP3Archive/Fast/Invoke-OPAFastDiscovery.ps1,OutlookPOP3Archive/Fast/Test-OPAFastHistory.ps1,OutlookPOP3Archive/Fast/Fast1Parity.ps1,OutlookPOP3Archive/Fast/Fast1HistoryProjection.ps1,OutlookPOP3Archive/Fast/Fast1SafeHistoryPolicy.ps1,OutlookPOP3Archive/Fast/Fast1CandidateComparison.ps1,OutlookPOP3Archive/Fast/Fast1OriginalProofReaders.ps1,OutlookPOP3Archive/Fast/Fast1ProofReplay.ps1,OutlookPOP3Archive/Fast/Fast2aSynthetic.ps1,OutlookPOP3Archive/Fast/Test-OPAFast2aSynthetic.ps1,OutlookPOP3Archive/Fast/Fast2bPair.ps1,OutlookPOP3Archive/Fast/Fast2cCommon.ps1,OutlookPOP3Archive/Fast/Prepare-OPAFast2cPilot.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast2cPilot.ps1,OutlookPOP3Archive/Fast/Fast3aRecovery.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast3aRecovery.ps1,OutlookPOP3Archive/Fast/Fast3bLedger.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast3bContinuation.ps1,OutlookPOP3Archive/Fast/Fast4Policy.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast4Continuation.ps1,OutlookPOP3Archive/Fast/Fast5Policy.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5Continuation.ps1,OutlookPOP3Archive/Fast/Fast5bPerformance.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5bContinuation.ps1,OutlookPOP3Archive/Fast/Fast5cDiagnostics.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5cDiagnostics.ps1,OutlookPOP3Archive/Fast/Fast5dHost.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5dDiagnostics.ps1,OutlookPOP3Archive/Fast/Fast5eVisibility.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5eVisibility.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5fVisibility.ps1,OutlookPOP3Archive/Fast/Fast5gPlanning.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5gPlanning.ps1,OutlookPOP3Archive/Fast/Fast5hReceipt.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5hReceipt.ps1,OutlookPOP3Archive/Fast/Fast5iAudit.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5iAudit.ps1 _fastartifact/
+          Copy-Item OutlookPOP3Archive/Fast/Invoke-OPAFastDiscovery.ps1,OutlookPOP3Archive/Fast/Test-OPAFastHistory.ps1,OutlookPOP3Archive/Fast/Fast1Parity.ps1,OutlookPOP3Archive/Fast/Fast1HistoryProjection.ps1,OutlookPOP3Archive/Fast/Fast1SafeHistoryPolicy.ps1,OutlookPOP3Archive/Fast/Fast1CandidateComparison.ps1,OutlookPOP3Archive/Fast/Fast1OriginalProofReaders.ps1,OutlookPOP3Archive/Fast/Fast1ProofReplay.ps1,OutlookPOP3Archive/Fast/Fast2aSynthetic.ps1,OutlookPOP3Archive/Fast/Test-OPAFast2aSynthetic.ps1,OutlookPOP3Archive/Fast/Fast2bPair.ps1,OutlookPOP3Archive/Fast/Fast2cCommon.ps1,OutlookPOP3Archive/Fast/Prepare-OPAFast2cPilot.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast2cPilot.ps1,OutlookPOP3Archive/Fast/Fast3aRecovery.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast3aRecovery.ps1,OutlookPOP3Archive/Fast/Fast3bLedger.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast3bContinuation.ps1,OutlookPOP3Archive/Fast/Fast4Policy.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast4Continuation.ps1,OutlookPOP3Archive/Fast/Fast5Policy.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5Continuation.ps1,OutlookPOP3Archive/Fast/Fast5bPerformance.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5bContinuation.ps1,OutlookPOP3Archive/Fast/Fast5cDiagnostics.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5cDiagnostics.ps1,OutlookPOP3Archive/Fast/Fast5dHost.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5dDiagnostics.ps1,OutlookPOP3Archive/Fast/Fast5eVisibility.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5eVisibility.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5fVisibility.ps1,OutlookPOP3Archive/Fast/Fast5gPlanning.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5gPlanning.ps1,OutlookPOP3Archive/Fast/Fast5hReceipt.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5hReceipt.ps1,OutlookPOP3Archive/Fast/Fast5iAudit.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5iAudit.ps1,OutlookPOP3Archive/Fast/Fast6aIntegration.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast6aPreflight.ps1 _fastartifact/
           New-Item -ItemType Directory -Path _fastartifact/SafeReference | Out-Null
           foreach($file in @('SystemFolders.ps1','ArchivePlanner.ps1','ArchiveSelector.ps1','ArchiveGrouping.ps1')){Copy-Item (Join-Path 'OutlookPOP3Archive/Core/Archive' $file) _fastartifact/SafeReference/}
           Copy-Item OutlookPOP3Archive/docs/FAST1-READONLY.md,OutlookPOP3Archive/docs/FAST2a-SYNTHETIC.md,OutlookPOP3Archive/docs/FAST2b-READONLY.md,OutlookPOP3Archive/docs/FAST2c-PILOT.md,OutlookPOP3Archive/docs/FAST3a-RECOVERY.md,OutlookPOP3Archive/docs/FAST3b-CONTINUATION.md,OutlookPOP3Archive/docs/FAST4-SKIP-DEFER.md,OutlookPOP3Archive/docs/FAST5-PERFORMANCE.md,OutlookPOP3Archive/docs/FAST5b-PERFORMANCE.md,OutlookPOP3Archive/docs/FAST5c-DIAGNOSTICS.md,OutlookPOP3Archive/docs/FAST5d-HOST.md _fastartifact/
