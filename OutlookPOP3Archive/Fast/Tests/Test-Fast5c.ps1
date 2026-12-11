@@ -22,7 +22,13 @@ Reject {Invoke-Fast5cSample $ObserverHelper '--move' '' 15 1 'Invalid'} 'transpo
 $nonce='a'*32
 $lines=@("OPA-FAST2C/1 $nonce Plan 1",'AA BB 120','Skips 0 3 0 0 0 0 1','Timing 1000 2000 0 3000 2','Lifecycle 1000 0 26000 0 20000 10','Cleanup 100 200 300 400 18000 900')
 $p=ConvertFrom-Fast5cCleanup ($lines -join [string][char]10)
-Check ($p.Cleanup.MapiUninitializeMs -eq 18 -and $p.Cleanup.CleanupResidualMs -eq 0.1 -and $p.Timing.TableScans -eq 2) 'cleanup microseconds and residual'
+Check ($p.Cleanup.MapiUninitializeMs -eq 18 -and $p.Cleanup.CleanupResidualMs -eq 0.1 -and $p.Timing.TableScans -eq 2) ('cleanup microseconds and residual (actual '+$p.Cleanup.CleanupResidualMs+')')
+$fraction=@($lines);$fraction[-1]='Cleanup 100 200 300 400 18000 999'
+$f=ConvertFrom-Fast5cCleanup ($fraction -join [string][char]10)
+Check ($f.Cleanup.CleanupResidualMs -eq 0.001) 'one microsecond residual retained'
+$rounding=@($lines);$rounding[-1]='Cleanup 100 200 300 400 18000 1001'
+$f=ConvertFrom-Fast5cCleanup ($rounding -join [string][char]10)
+Check ($f.Cleanup.CleanupResidualMs -eq 0) 'small negative residual clamped'
 Reject {ConvertFrom-Fast5cCleanup (($lines[0..($lines.Count-2)]+@('Cleanup 100 200 300 400 30000 900')) -join [string][char]10)} 'impossible cleanup total rejected'
 Reject {ConvertFrom-Fast5cCleanup ($lines[0..($lines.Count-2)] -join [string][char]10)} 'missing cleanup rejected'
 $bad=@($lines);$bad[-2]='Lifecycle 1000 1 26000 0 20000 10'

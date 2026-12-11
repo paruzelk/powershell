@@ -10,7 +10,11 @@ function ConvertFrom-Fast5cCleanup([string]$Text){
     if($sum -gt $p.Lifecycle.OuterCleanupMs+1){throw 'Fast5cCleanupBounds'}
     # Rounding to integer microseconds; residual also includes process handle
     # release and the time from last marker through function return.
-    $cleanup['CleanupResidualMs']=[Math]::Round([Math]::Max(0,$p.Lifecycle.OuterCleanupMs-$sum),3)
+    # Explicit floating-point arithmetic; avoid Math.Max overload selection
+    # with an Int32 zero in Windows PowerShell 5.1.
+    $residual=[double]$p.Lifecycle.OuterCleanupMs-[double]$sum
+    if($residual -lt 0.0){$residual=0.0}
+    $cleanup['CleanupResidualMs']=[Math]::Round([double]$residual,3)
     if($p.Lifecycle.NativeGuardMs -ne 0 -or $p.Lifecycle.WritableCleanupMs -ne 0 -or $p.Timing.WritableMs -ne 0){throw 'Fast5cUnexpectedWriterTiming'}
     [pscustomobject]@{Output=$p.Output;Timing=$p.Timing;Lifecycle=$p.Lifecycle;Cleanup=[pscustomobject]$cleanup}
 }
