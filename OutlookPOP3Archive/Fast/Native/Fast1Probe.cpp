@@ -326,11 +326,45 @@ void testParityFolderResolution(){
     try{claimParityFolder({2},used);}catch(const Failure& e){duplicate=std::string(e.stage)=="ParityFolderReuse";}
     require(duplicate);
 }
+#ifdef OPA_FAST6D1
+// Only metadata, never message bodies or writable MAPI objects.
+std::string fast6d1SearchKey(const SPropValue& p){
+    if(p.ulPropTag==PROP_TAG(PT_ERROR,PROP_ID(PR_SEARCH_KEY)))return "-";
+    if(p.ulPropTag!=PR_SEARCH_KEY)throw Failure{"Fast6d1KeyType",E_FAIL};
+    if(!p.Value.bin.cb)return "-";
+    return hexId(p.Value.bin);
+}
+uint32_t fast6d1Size(const SPropValue& p){
+    if(p.ulPropTag==PROP_TAG(PT_ERROR,PROP_ID(PR_MESSAGE_SIZE)))return 0;
+    if(p.ulPropTag!=PR_MESSAGE_SIZE)throw Failure{"Fast6d1SizeType",E_FAIL};
+    return p.Value.l>0?static_cast<uint32_t>(p.Value.l):0;
+}
+void testFast6d1Metadata(){
+    BYTE key[]={0xAB,0x01};
+    SPropValue p{};p.ulPropTag=PR_SEARCH_KEY;p.Value.bin.cb=2;p.Value.bin.lpb=key;
+    if(fast6d1SearchKey(p)!="AB01")throw Failure{"Fast6d1SelfTest",E_FAIL};
+    p.ulPropTag=PROP_TAG(PT_ERROR,PROP_ID(PR_SEARCH_KEY));
+    if(fast6d1SearchKey(p)!="-")throw Failure{"Fast6d1SelfTest",E_FAIL};
+    p.ulPropTag=PR_MESSAGE_SIZE;p.Value.l=123;
+    if(fast6d1Size(p)!=123)throw Failure{"Fast6d1SelfTest",E_FAIL};
+    p.Value.l=-1;if(fast6d1Size(p)!=0)throw Failure{"Fast6d1SelfTest",E_FAIL};
+    p.ulPropTag=PROP_TAG(PT_ERROR,PROP_ID(PR_MESSAGE_SIZE));
+    if(fast6d1Size(p)!=0)throw Failure{"Fast6d1SelfTest",E_FAIL};
+    bool rejected=false;try{fast6d1SearchKey(p);}catch(const Failure&){rejected=true;}
+    if(!rejected)throw Failure{"Fast6d1SelfTest",E_FAIL};
+}
+#endif
 void readParityFolder(SystemMapi& api,IMAPIFolder* folder,bool sent,size_t index,std::ostringstream& out,ULONG& total){
     LPMAPITABLE raw=nullptr;
     auto hr=folder->GetContentsTable(0,&raw);Ptr<IMAPITable> table(raw);check(hr,"ParityContents");if(!table)throw Failure{"ParityContents",E_FAIL};
     ULONG dateTag=sent?PR_CLIENT_SUBMIT_TIME:PR_MESSAGE_DELIVERY_TIME;
+#ifdef OPA_FAST6D1
+    SizedSPropTagArray(5,cols)={5,{PR_ENTRYID,PR_MESSAGE_CLASS_A,dateTag,PR_SEARCH_KEY,PR_MESSAGE_SIZE}};
+    constexpr ULONG parityColumns=5;
+#else
     SizedSPropTagArray(3,cols)={3,{PR_ENTRYID,PR_MESSAGE_CLASS_A,dateTag}};
+    constexpr ULONG parityColumns=3;
+#endif
     check(table->SetColumns(reinterpret_cast<LPSPropTagArray>(&cols),0),"ParityColumns");
     ULONG before=0,after=0,visited=0;check(table->GetRowCount(0,&before),"ParityCount");
     if(before>250000||before>250000-total)throw Failure{"ParityLimit",E_FAIL};
@@ -341,14 +375,20 @@ void readParityFolder(SystemMapi& api,IMAPIFolder* folder,bool sent,size_t index
         if(!rows.p||rows.p->cRows>256)throw Failure{"ParityRows",E_FAIL};
         if(!rows.p->cRows)break;
         for(ULONG i=0;i<rows.p->cRows;++i){
-            auto& row=rows.p->aRow[i];if(row.cValues!=3||!row.lpProps||row.lpProps[0].ulPropTag!=PR_ENTRYID)throw Failure{"ParityRow",E_FAIL};
+            auto& row=rows.p->aRow[i];if(row.cValues!=parityColumns||!row.lpProps||row.lpProps[0].ulPropTag!=PR_ENTRYID)throw Failure{"ParityRow",E_FAIL};
             auto id=hexId(row.lpProps[0].Value.bin);
             if(!seen.insert(id).second||++visited>before||++total>250000)throw Failure{"ParityCount",E_FAIL};
             auto& cls=row.lpProps[1];auto& date=row.lpProps[2];
             bool ordinary=cls.ulPropTag==PR_MESSAGE_CLASS_A&&cls.Value.lpszA&&std::string(cls.Value.lpszA)=="IPM.Note";
             uint64_t ticks=0;if(date.ulPropTag==dateTag)ticks=(uint64_t(date.Value.ft.dwHighDateTime)<<32)|date.Value.ft.dwLowDateTime;
+#ifdef OPA_FAST6D1
+            const auto key=fast6d1SearchKey(row.lpProps[3]);const auto size=fast6d1Size(row.lpProps[4]);
+            if(ordinary&&ticks&&ticks<915148800000000000ULL)out<<"R "<<id<<" "<<ticks<<" "<<key<<" "<<size<<"\n";
+            else out<<"E "<<id<<" "<<key<<" "<<size<<"\n";
+#else
             if(ordinary&&ticks&&ticks<915148800000000000ULL)out<<"R "<<id<<" "<<ticks<<"\n";
             else out<<"E "<<id<<"\n";
+#endif
             if(out.tellp()>static_cast<std::streamoff>(32*1024*1024))throw Failure{"ParityLimit",E_FAIL};
         }
     }
@@ -534,7 +574,12 @@ int main(int argc,char** argv){
     std::string nonce;
     try{
         if(argc!=2)throw Failure{"Arguments",E_INVALIDARG};
-        std::string command(argv[1]);if(command!="--probe"&&command!="--validate-request"&&command!="--selftest-profile-status"&&command!="--parity"&&command!="--validate-parity-request"&&command!="--selftest-parity-folders"&&command!="--pair-keys"&&command!="--validate-pair-request"&&command!="--selftest-pair-keys")throw Failure{"Arguments",E_INVALIDARG};
+        std::string command(argv[1]);
+#ifdef OPA_FAST6D1
+        if(command=="--selftest-fast6d1"){testFast6d1Metadata();std::cout<<"OPA-FAST6D1 SelfTest 6\n";return 0;}
+        if(command!="--parity"&&command!="--validate-parity-request")throw Failure{"Arguments",E_ACCESSDENIED};
+#endif
+        if(command!="--probe"&&command!="--validate-request"&&command!="--selftest-profile-status"&&command!="--parity"&&command!="--validate-parity-request"&&command!="--selftest-parity-folders"&&command!="--pair-keys"&&command!="--validate-pair-request"&&command!="--selftest-pair-keys")throw Failure{"Arguments",E_INVALIDARG};
         // ASCII protocol lines use LF; binary mode preserves framing and any Windows UTF-8 preamble.
         if(_setmode(_fileno(stdin),_O_BINARY)==-1)throw Failure{"InputMode",E_FAIL};
         auto r=parse(std::cin,command=="--parity"||command=="--validate-parity-request",command=="--pair-keys"||command=="--validate-pair-request");nonce=r.nonce;
@@ -542,7 +587,12 @@ int main(int argc,char** argv){
         if(command=="--selftest-pair-keys"){testPairKeys();std::cout<<"OPA-FAST1/3 "<<nonce<<" PairKeyTests "<<sizeof(void*)*8<<" 4\n";return 0;}
         if(command=="--pair-keys"){std::ostringstream report;discover(r,nullptr,&report);std::cout<<"OPA-FAST1/3 "<<nonce<<" PairKeys "<<sizeof(void*)*8<<" "<<report.str()<<"\n";return 0;}
         if(command=="--validate-parity-request"){std::cout<<"OPA-FAST1/3 "<<nonce<<" ValidParityRequest "<<sizeof(void*)*8<<" "<<r.folders.size()<<"\n";return 0;}
-        if(command=="--parity"){std::ostringstream rows;auto n=discover(r,&rows);std::cout<<"OPA-FAST1/3 "<<nonce<<" ParityRows "<<sizeof(void*)*8<<" "<<n<<"\n"<<rows.str();return 0;}
+        if(command=="--parity"){std::ostringstream rows;auto n=discover(r,&rows); 
+#ifdef OPA_FAST6D1
+        std::cout<<"OPA-FAST6D1/1 "<<nonce<<" ParityRows "<<sizeof(void*)*8<<" "<<n<<"\n"<<rows.str();return 0;
+#else
+        std::cout<<"OPA-FAST1/3 "<<nonce<<" ParityRows "<<sizeof(void*)*8<<" "<<n<<"\n"<<rows.str();return 0;
+#endif}
         if(command=="--selftest-parity-folders"){testParityFolderResolution();std::cout<<"OPA-FAST1/3 "<<nonce<<" ParityFolderTests "<<sizeof(void*)*8<<" 7\n";return 0;}
         if(command=="--selftest-profile-status"){testStatusProfile();std::cout<<"OPA-FAST1/3 "<<nonce<<" ProfileStatusTests "<<sizeof(void*)*8<<" 10\n";return 0;}
         ULONG n=command=="--probe"?discover(r):0;

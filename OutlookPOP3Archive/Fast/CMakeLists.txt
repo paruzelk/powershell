@@ -90,3 +90,11 @@ target_compile_features(OPAFast5dHost PRIVATE cxx_std_17)
 target_compile_definitions(OPAFast5dHost PRIVATE UNICODE _UNICODE OPA_FAST4 OPA_FAST5 OPA_FAST5B OPA_FAST5C OPA_FAST3A_OBSERVER OPA_FAST5D_HOST)
 target_compile_options(OPAFast5dHost PRIVATE /utf-8 /EHsc)
 target_link_libraries(OPAFast5dHost PRIVATE advapi32)
+
+# FAST6d1: native metadata reader only; no CopyMessages or writable MAPI code.
+add_executable(OPAFast6d1Reader Native/Fast1Probe.cpp)
+target_include_directories(OPAFast6d1Reader PRIVATE "${MAPI_STUB_ROOT}/include")
+target_compile_features(OPAFast6d1Reader PRIVATE cxx_std_17)
+target_compile_definitions(OPAFast6d1Reader PRIVATE UNICODE _UNICODE OPA_FAST6D1)
+target_compile_options(OPAFast6d1Reader PRIVATE /utf-8 /EHsc)
+target_link_libraries(OPAFast6d1Reader PRIVATE advapi32)
