@@ -57,7 +57,11 @@ try{
     $watch=[Diagnostics.Stopwatch]::StartNew()
     $bad='OPA-FAST5D/1 '+('a'*32)+' Move 0'+[char]10
     $bytes=[Text.Encoding]::ASCII.GetBytes($bad)
-    $channel.Process.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
+    # Deliberately bypass the mode guard, but use the same bounded pipe transport.
+    $task=$channel.Process.StandardInput.BaseStream.WriteAsync($bytes,0,$bytes.Length)
+    Wait-Fast5dTask $task $watch $channel.TimeoutSeconds
+    $task=$channel.Process.StandardInput.BaseStream.FlushAsync()
+    Wait-Fast5dTask $task $watch $channel.TimeoutSeconds
     $header=Read-Fast5dHeader $channel $watch
     Check ($header -cmatch ('^OPA-FAST5D/1 '+$channel.Token+' Blocked HostModeOrLength ')) 'native disallows writer frame'
 }finally{Close-Fast5dChannel $channel}
