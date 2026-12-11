@@ -4,6 +4,9 @@
 #undef main
 #include <map>
 #include <chrono>
+#if defined(OPA_FAST6E1_OBSERVER) && (!defined(OPA_FAST3A_OBSERVER) || defined(OPA_FAST3B_WRITER))
+#error FAST6e1 production-profile transport is read-only until integrated runtime admission
+#endif
 #ifdef OPA_FAST5
 constexpr ULONG PilotMaxGroup=500;
 constexpr size_t PilotCountDigits=3;
@@ -24,7 +27,9 @@ struct Fast4Prior {PilotItem item;bool retry;};
 struct PilotRequest {Request pair;uint64_t lower,upper;ULONG limit;std::vector<PilotItem> items;std::vector<Fast4Prior> prior;bool sent=false;};
 PilotRequest parsePilot(std::istream& in,bool planned,bool filtered=false,bool withTail=false){
     if(in.peek()==0xef){if(in.get()!=0xef||in.get()!=0xbb||in.get()!=0xbf)throw Failure{"PilotProtocol",E_INVALIDARG};}
-#ifdef OPA_FAST6D2
+#if defined(OPA_FAST6E1_OBSERVER)
+    if(line(in,32)!="OPA-FAST6E1/1")throw Failure{"PilotProtocol",E_INVALIDARG};
+#elif defined(OPA_FAST6D2)
     if(line(in,32)!="OPA-FAST6D2/1")throw Failure{"PilotProtocol",E_INVALIDARG};
 #else
     if(line(in,32)!="OPA-FAST2C/1")throw Failure{"PilotProtocol",E_INVALIDARG};
@@ -33,7 +38,11 @@ PilotRequest parsePilot(std::istream& in,bool planned,bool filtered=false,bool w
     for(size_t i=0;i<10;++i)base<<line(in,8192)<<"\n";
     std::istringstream pairInput(base.str());
     auto r=parse(pairInput,false,true);
+#ifdef OPA_FAST6E1_OBSERVER
+    if(r.profile.empty()||r.profile==L"OPA-FAST2C")throw Failure{"Fast6e1Profile",E_ACCESSDENIED};
+#else
     if(r.profile!=L"OPA-FAST2C")throw Failure{"PilotProfile",E_ACCESSDENIED};
+#endif
     bool sent=false;
 #ifdef OPA_FAST6D2
     const auto dateMode=line(in,1);
@@ -601,7 +610,9 @@ int main(int argc,char** argv){
         if(mode=="--validate-filtered"){std::cout<<"OPA-FAST2C/1 "<<nonce<<" Prior "<<p.prior.size()<<"\n";return 0;}
 #endif
         if(mode=="--validate-plan"||mode=="--validate-move"){
-#ifdef OPA_FAST6D2
+#if defined(OPA_FAST6E1_OBSERVER)
+            std::cout<<"OPA-FAST6E1/1 "<<nonce<<" Valid "<<(p.sent?"S":"R")<<" "<<p.items.size()<<"\n";
+#elif defined(OPA_FAST6D2)
             std::cout<<"OPA-FAST6D2/1 "<<nonce<<" Valid "<<(p.sent?"S":"R")<<" "<<p.items.size()<<"\n";
 #else
             std::cout<<"OPA-FAST2C/1 "<<nonce<<" Valid "<<p.items.size()<<"\n";
