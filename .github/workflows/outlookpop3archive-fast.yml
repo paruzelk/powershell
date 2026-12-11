@@ -1,4 +1,4 @@
-name: OutlookPOP3Archive FAST6d1a native metadata and capacity integration Windows
+name: OutlookPOP3Archive FAST6d1b native metadata and capacity integration Windows
 on:
   push:
     branches: [feature/outlookpop3archive-2.6.5-fast]
@@ -12,10 +12,10 @@ permissions:
   contents: read
 env:
   # Update this single build label for every new Fast build; do not append the commit SHA to artifact names.
-  OPA_FAST_BUILD: FAST6d1a
+  OPA_FAST_BUILD: FAST6d1b
 jobs:
   fast1:
-    name: FAST6d1a ${{ matrix.arch }} build and synthetic checks
+    name: FAST6d1b ${{ matrix.arch }} build and synthetic checks
     runs-on: windows-2022
     timeout-minutes: 20
     strategy:

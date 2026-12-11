@@ -1,5 +1,9 @@
 # PROJECT-CONTEXT — текущая точка продолжения
 
+## FAST6d1b — 11.12.2026: expected native rejection exit status correction
+
+Parent a02e098932f04981343f8617b03183d4698e59ef; [FAST6d1a CI 48779077427](https://github.com/paruzelk/powershell/actions/runs/48779077427) FAIL both architectures: compilation passed and all 615 synthetic checks/arch (including 23 FAST6d1) printed PASS; final PowerShell wrapper inherited nonzero LASTEXITCODE from intentional --move rejection, step exited 1, artifact publication skipped. Tighten rejection assertion to exact native exit 2 and E_ACCESSDENIED response, then rerun successful native selftest and assert success, naturally reset exit status without suppressing failures. One added test, expected 616/arch,1232 total; CI pending. No runtime code or safety gate changes. Same read-only command as FAST6d1. ProductionReady=False, no Move. SAFE-STABLE/RDS untouched.
+
 ## FAST6d1a — 11.12.2026: native preprocessor formatting correction
 
 Parent 877ddc884489d992574ae2d174f9dc0ba06a3afb; source readback identified closing brace on same line as #endif in new native conditional response branch. Move brace to its own line, no semantic change. FAST6d1 CI 48778989178 was in progress when inspected, not an observed failure. Same command and expected 615 checks/arch as FAST6d1 below. Build label FAST6d1a. No new live writer authorization.

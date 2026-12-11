@@ -15,7 +15,11 @@ foreach($name in @('Fast6d1Metadata.ps1','Fast6d1Parity.ps1','Test-OPAFast6d1His
 $out=@(& $Reader --selftest-fast6d1)
 Check ($LASTEXITCODE -eq 0 -and $out.Count -eq 1 -and $out[0] -ceq 'OPA-FAST6D1 SelfTest 6') 'native metadata selftest'
 $out=@(& $Reader --move)
-Check ($LASTEXITCODE -ne 0) 'reader rejects writer command'
+Check ($LASTEXITCODE -eq 2 -and $out.Count -eq 1 -and $out[0] -ceq 'OPA-FAST1/3 - Blocked Arguments 2147942405') 'reader rejects writer command'
+# Consume the intentional failure only after checking the exact rejection.
+# A successful self-test resets the native exit status naturally; do not hide real errors.
+$out=@(& $Reader --selftest-fast6d1)
+Check ($LASTEXITCODE -eq 0 -and $out.Count -eq 1 -and $out[0] -ceq 'OPA-FAST6D1 SelfTest 6') 'native success after expected rejection'
 $m=ConvertFrom-Fast6d1MetadataRow 'R AA01 100 BB01 1024'
 Check ($m.Ordinary -and $m.EntryID -ceq 'AA01' -and $m.SearchKey -ceq 'BB01' -and $m.SizeBytes -eq 1024 -and $m.DateFileTime -eq 100) 'ordinary row metadata'
 $m=ConvertFrom-Fast6d1MetadataRow 'E AA01 - 0'
