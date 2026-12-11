@@ -273,11 +273,53 @@ void fast5SelfTest(){
 // has been materialized. The caller measures cleanup through return.
 Fast5Clock::time_point fast5bBodyEnd,fast5bWritableEnd;
 uint64_t fast5bWritableCleanupUs=0;
+#ifdef OPA_FAST5C
+// Markers are declared BEFORE the measured resource group, so their
+// destructors execute AFTER it. Preserve normal reverse RAII order.
+// Timing is enabled only at the successful body boundary.
+struct Fast5cCleanup {
+    uint64_t inventory=0,folders=0,stores=0,session=0,uninitialize=0,library=0;
+};
+Fast5cCleanup fast5cCleanup;
+struct Fast5cMark {
+    uint64_t& value;Fast5Clock::time_point& previous;bool& active;
+    ~Fast5cMark() noexcept {
+        if(active){
+            auto now=Fast5Clock::now();
+            value=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(now-previous).count());
+            previous=now;
+        }
+    }
+};
+void fast5cSelfTest(){
+    // Verify marker boundaries without MAPI, including normal reverse
+    // destruction order. No timing threshold or sleep-based test.
+    struct Trace {std::vector<int>& trace;int id;~Trace(){trace.push_back(id);}};
+    std::vector<int> trace;trace.reserve(6);
+    Fast5cCleanup c;bool active=false;auto previous=Fast5Clock::now();
+    {
+        Fast5cMark library{c.library,previous,active};Trace l{trace,6};
+        Fast5cMark uninit{c.uninitialize,previous,active};Trace u{trace,5};
+        Fast5cMark session{c.session,previous,active};Trace n{trace,4};
+        Fast5cMark stores{c.stores,previous,active};Trace s{trace,3};
+        Fast5cMark folders{c.folders,previous,active};Trace f{trace,2};
+        Fast5cMark inventory{c.inventory,previous,active};Trace i{trace,1};
+        previous=Fast5Clock::now();active=true;
+    }
+    if(trace!=std::vector<int>{1,2,3,4,5,6})throw Failure{"Fast5cSelfTest",E_FAIL};
+    uint64_t inactive=123;active=false;
+    {Fast5cMark mark{inactive,previous,active};}
+    if(inactive!=123)throw Failure{"Fast5cSelfTest",E_FAIL};
+}
+#endif
 void fast5bEmit(const std::string& nonce,const std::string& body,uint64_t parseUs,uint64_t guardUs,uint64_t runUs,uint64_t outerCleanupUs){
     auto t=Fast5Clock::now();
     std::cout<<"OPA-FAST2C/1 "<<nonce<<" "<<body<<std::flush;
     auto flushUs=fast5Us(t);
     std::cout<<"Lifecycle "<<parseUs<<" "<<guardUs<<" "<<runUs<<" "<<fast5bWritableCleanupUs<<" "<<outerCleanupUs<<" "<<flushUs<<"\n"<<std::flush;
+#ifdef OPA_FAST5C
+    std::cout<<"Cleanup "<<fast5cCleanup.inventory<<" "<<fast5cCleanup.folders<<" "<<fast5cCleanup.stores<<" "<<fast5cCleanup.session<<" "<<fast5cCleanup.uninitialize<<" "<<fast5cCleanup.library<<"\n"<<std::flush;
+#endif
 }
 std::string fast5bPlanBody(const PilotTable& s,const PilotTable& d,const PilotRequest& p,bool withTail){
     auto selected=selectFast4(s,d,p.prior,p.limit);
@@ -314,17 +356,38 @@ std::string runPilot(const PilotRequest& p,const std::string& mode){
 #endif
     const auto& r=p.pair;
     Handle outlook{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,r.pid)};verifyProcess(outlook.h,r);
+#ifdef OPA_FAST5C
+    fast5cCleanup={};
+    bool cleanupActive=false;
+    auto cleanupPrevious=Fast5Clock::now();
+    Fast5cMark libraryMark{fast5cCleanup.library,cleanupPrevious,cleanupActive};
+    SystemMapi api;
+    Fast5cMark uninitMark{fast5cCleanup.uninitialize,cleanupPrevious,cleanupActive};
+    Init init(api);
+    Fast5cMark sessionMark{fast5cCleanup.session,cleanupPrevious,cleanupActive};
+    LPMAPISESSION raw=nullptr;auto profile=r.profile;
+#else
     SystemMapi api;Init init(api);LPMAPISESSION raw=nullptr;auto profile=r.profile;
+#endif
     auto hr=api.logon(0,profile.data(),nullptr,MAPI_EXTENDED|MAPI_NO_MAIL|MAPI_UNICODE|MAPI_NEW_SESSION,&raw);
     Ptr<IMAPISession> session(raw);check(hr,"IndependentLogon");if(!session)throw Failure{"Session",E_FAIL};
     verifyProfile(api,session.get(),r.profile);
     ULONG same=0;check(session->CompareEntryIDs(static_cast<ULONG>(r.store.size()),reinterpret_cast<LPENTRYID>(const_cast<BYTE*>(r.store.data())),static_cast<ULONG>(r.pairDestinationStore.size()),reinterpret_cast<LPENTRYID>(const_cast<BYTE*>(r.pairDestinationStore.data())),0,&same),"PairStoreIdentity");
     if(same)throw Failure{"PairStoreIdentity",E_ACCESSDENIED};
+#ifdef OPA_FAST5C
+    Fast5cMark storeMark{fast5cCleanup.stores,cleanupPrevious,cleanupActive};
+#endif
     auto source=openPairStore(api,session.get(),r.store),dest=openPairStore(api,session.get(),r.pairDestinationStore);
+#ifdef OPA_FAST5C
+    Fast5cMark folderMark{fast5cCleanup.folders,cleanupPrevious,cleanupActive};
+#endif
     auto sf=openPairFolder(api,session.get(),source.get(),r.store,r.root,r.pairSourceFolder);
     auto df=openPairFolder(api,session.get(),dest.get(),r.pairDestinationStore,r.pairDestinationRoot,r.pairDestinationFolder);
 #ifdef OPA_FAST5
     contextUs=fast5Us(phase);
+#ifdef OPA_FAST5C
+    Fast5cMark inventoryMark{fast5cCleanup.inventory,cleanupPrevious,cleanupActive};
+#endif
     PilotTable s,d;
     if(mode!="--move"){
         phase=Fast5Clock::now();
@@ -344,7 +407,11 @@ std::string runPilot(const PilotRequest& p,const std::string& mode){
     if(mode=="--plan-filtered"||mode=="--plan-tail"){
         out<<fast5bPlanBody(s,d,p,mode=="--plan-tail");
         actionUs=fast5Us(phase);timing();
-        auto body=out.str();fast5bBodyEnd=Fast5Clock::now();return body;
+        auto body=out.str();fast5bBodyEnd=Fast5Clock::now();
+#ifdef OPA_FAST5C
+        cleanupPrevious=fast5bBodyEnd;cleanupActive=true;
+#endif
+        return body;
     }
 #endif
 #ifdef OPA_FAST4
@@ -425,7 +492,11 @@ std::string runPilot(const PilotRequest& p,const std::string& mode){
     timing();
 #endif
 #ifdef OPA_FAST5B
-    auto body=out.str();fast5bBodyEnd=Fast5Clock::now();return body;
+    auto body=out.str();fast5bBodyEnd=Fast5Clock::now();
+#ifdef OPA_FAST5C
+    cleanupPrevious=fast5bBodyEnd;cleanupActive=true;
+#endif
+    return body;
 #else
     return out.str();
 #endif
@@ -459,6 +530,9 @@ int main(int argc,char** argv){
 #else
         if(argc!=2)throw Failure{"Arguments",E_INVALIDARG};
         std::string mode=argv[1];
+#endif
+#ifdef OPA_FAST5C
+        if(mode=="--selftest-fast5c"){fast5cSelfTest();std::cout<<"OPA-FAST5C SelfTest 2\n";return 0;}
 #endif
 #ifdef OPA_FAST5B
         if(mode=="--selftest-fast5b"){fast5bSelfTest();std::cout<<"OPA-FAST5B SelfTest 3\n";return 0;}

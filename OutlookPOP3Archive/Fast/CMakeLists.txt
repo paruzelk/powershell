@@ -74,3 +74,11 @@ foreach(target OPAFast5bWriter OPAFast5bObserver)
 endforeach()
 target_compile_definitions(OPAFast5bWriter PRIVATE OPA_FAST3B_WRITER)
 target_compile_definitions(OPAFast5bObserver PRIVATE OPA_FAST3A_OBSERVER)
+
+# FAST5c diagnostics only: no writable objects or CopyMessages.
+add_executable(OPAFast5cObserver Native/Fast2cPilot.cpp)
+target_include_directories(OPAFast5cObserver PRIVATE "${MAPI_STUB_ROOT}/include")
+target_compile_features(OPAFast5cObserver PRIVATE cxx_std_17)
+target_compile_definitions(OPAFast5cObserver PRIVATE UNICODE _UNICODE OPA_FAST4 OPA_FAST5 OPA_FAST5B OPA_FAST5C OPA_FAST3A_OBSERVER)
+target_compile_options(OPAFast5cObserver PRIVATE /utf-8 /EHsc)
+target_link_libraries(OPAFast5cObserver PRIVATE advapi32)
