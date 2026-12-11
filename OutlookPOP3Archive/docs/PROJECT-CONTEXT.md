@@ -1,5 +1,9 @@
 # PROJECT-CONTEXT — текущая точка продолжения
 
+## FAST6d2a — 11.12.2026: negative protocol test pipe closure correction
+
+Parent b9552d4a21b203aed28515c842dec964186f9826; [FAST6d2 CI 48783043355](https://github.com/paruzelk/powershell/actions/runs/48783043355) FAIL both architectures, compilation PASS, all 616 prior checks and first 11 new checks per architecture PASS, then AggregateException from Wait in first negative protocol test, before final test count/packaging. Rejection of old header exits without consuming full 500-row payload; pipe write races early process exit (diagnosis from test order/source, inner IOException not printed). Use exact consumed prefixes for old header, invalid date mode and wrong profile; observer --move denial uses no input; assert exact exit2/stage/HRESULT and final success selftest remains. No production/native transport behavior or permission changes, no test removed. Expected21 new checks/arch (637/arch,1274 total), CI pending. No local test needed after PASS; next real isolated claim/receipt controller and destination preparation. SAFE-STABLE/RDS unchanged.
+
 ## FAST6d2 — 11.12.2026: exact group native transport with Received/Sent modes
 
 Parent 94b0600064e0750eeceeca395d61f2ac23e4d510; [FAST6d1b CI 48779931197](https://github.com/paruzelk/powershell/actions/runs/48779931197) PASS 616/arch,1232 total,24 FAST6d1 checks; x64 artifact16520695478,x86 16520312186. Operator real x64 metadata PASS: 8 folders/3570 rows,2086 raw,2085 projected after one historical exclusion,54/54 proof replay,500/500 metadata eligible and allocated, zero metadata/capacity skips, 2 groups (2026 Q2 378 and Q3 122) reuse existing parts, Q3 folder missing; reserved106694662 bytes, remaining61446334458, date mode R only. NativeProcessMs10286.1, SafeFirstScanMs2527.7. No Move. FAST6d1b accepted, no repeat; live sent metadata and Move not yet demonstrated.

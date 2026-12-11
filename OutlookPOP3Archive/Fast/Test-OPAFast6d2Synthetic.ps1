@@ -33,16 +33,20 @@ $v=Invoke-Fast2cNative $Writer '--validate-move' $s.Request 30
 Check ($v.ExitCode -eq 0 -and $v.Output.Trim() -ceq "OPA-FAST6D2/1 $nonce Valid S 500" -and $r.RequestSha256 -cne $s.RequestSha256) 'sent protocol and distinct durable hash'
 $v=Invoke-Fast2cNative $Observer '--validate-move' $s.Request 30
 Check ($v.ExitCode -eq 0 -and $v.Output.Trim() -ceq "OPA-FAST6D2/1 $nonce Valid S 500") 'observer uses same sent mode'
-$v=Invoke-Fast2cNative $Writer '--validate-move' ($s.Request.Replace("OPA-FAST6D2/1","OPA-FAST2C/1")) 30
-Check ($v.ExitCode -eq 2) 'old protocol rejected'
+# Negative parser cases send only the exact prefix consumed by the parser.
+# Sending a full 500-item payload to a process that rejects its first line
+# races pipe closure; this is not a test of the native rejection itself.
+$v=Invoke-Fast2cNative $Writer '--validate-move' ("OPA-FAST2C/1"+[char]10) 30
+Check ($v.ExitCode -eq 2 -and $v.Output.Trim() -ceq 'OPA-FAST2C/1 - Blocked PilotProtocol 2147942487') 'old protocol rejected'
 $lines=$s.Request.Split([char]10);$lines[11]='X'
-$v=Invoke-Fast2cNative $Writer '--validate-move' ($lines -join [string][char]10) 30
-Check ($v.ExitCode -eq 2 -and $v.Output -match 'Fast6d2DateMode') 'invalid native date mode rejected'
+$v=Invoke-Fast2cNative $Writer '--validate-move' ((@($lines[0..11]) -join [string][char]10)+[char]10) 30
+Check ($v.ExitCode -eq 2 -and $v.Output.Trim() -ceq 'OPA-FAST2C/1 - Blocked Fast6d2DateMode 2147942487') 'invalid native date mode rejected'
 $lines=$s.Request.Split([char]10);$lines[6]=[BitConverter]::ToString([Text.Encoding]::Unicode.GetBytes('Outlook')).Replace('-','')
-$v=Invoke-Fast2cNative $Writer '--validate-move' ($lines -join [string][char]10) 30
-Check ($v.ExitCode -eq 2 -and $v.Output -match 'PilotProfile') 'ordinary profile refused'
-$v=Invoke-Fast2cNative $Observer '--move' $s.Request 30
-Check ($v.ExitCode -ne 0) 'observer cannot write'
+$v=Invoke-Fast2cNative $Writer '--validate-move' ((@($lines[0..10]) -join [string][char]10)+[char]10) 30
+Check ($v.ExitCode -eq 2 -and $v.Output.Trim() -ceq 'OPA-FAST2C/1 - Blocked PilotProfile 2147942405') 'ordinary profile refused'
+# Observer rejects --move before reading stdin; do not write to a closed pipe.
+$out=@(& $Observer --move)
+Check ($LASTEXITCODE -eq 2 -and $out.Count -eq 1 -and $out[0] -ceq 'OPA-FAST2C/1 - Blocked Arguments 2147942405') 'observer cannot write'
 $items[0].DateMode='R'
 Reject {New-Fast6d2GroupRequest $group $context $binding $cutoff $nonce} 'mixed date mode rejected'
 $items[0].DateMode='S';$old=$items[0].SearchKey;$items[0].SearchKey=$items[1].SearchKey
