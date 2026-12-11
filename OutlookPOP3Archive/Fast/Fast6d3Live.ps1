@@ -122,15 +122,18 @@ function Get-Fast6d3Inventory([string]$Source,$Ledger){
         if($null -eq $Ledger -or -not $Ledger.Parts.ContainsKey([IO.Path]::GetFileName($part.Path))){throw 'Fast6d3UnownedArchive'}
         [void](Get-Fast2cLocalPath $part.Path)
     }
+    if($null -ne $Ledger){foreach($name in $Ledger.Bindings.Keys){[void](Get-Fast2cLocalPath (Join-Path ([IO.Path]::GetDirectoryName($Source)) $name))}}
     return $parts
 }
-function Resolve-Fast6d3Destination($Session,[string]$Path,[string[]]$Segments,[switch]$Create){
+function Resolve-Fast6d3Destination($Session,[string]$Path,[string[]]$Segments,[switch]$Create,[switch]$AttachExisting){
     Assert-Fast6d3Session $Session
+    $exists=Test-Path -LiteralPath $Path
+    if($exists){[void](Get-Fast2cLocalPath $Path)}
     $dest=Get-Fast6d3Store $Session.Namespace $Path -AllowMissing
     $root=$null;$held=[Collections.Generic.List[object]]::new();$created=0
     try{
         if($null -eq $dest){
-            if(-not $Create){throw 'Fast6d3DestinationNotAttached'}
+            if(-not $Create -and (-not $AttachExisting -or -not $exists)){throw 'Fast6d3DestinationNotAttached'}
             # Caller has already recorded ownership of this exact archive name.
             $Session.Namespace.AddStoreEx($Path,2)
             $dest=Get-Fast6d3Store $Session.Namespace $Path
@@ -192,7 +195,7 @@ function Read-Fast6d3Observation($Claim,$Context,[string]$Observer,[int]$Timeout
 function Confirm-Fast6d3Group($Session,$Folder,$Claim,$Paths,$Return,[string]$ArchivePath,[string]$Observer,[int]$TimeoutSeconds,[hashtable]$PriorArchiveIds){
     $guard=Open-Fast6d3RecoveryGuard $Paths.Guard
     try{
-        $binding=Resolve-Fast6d3Destination $Session $ArchivePath @($Claim.Record.TargetSegments)
+        $binding=Resolve-Fast6d3Destination $Session $ArchivePath @($Claim.Record.TargetSegments) -AttachExisting
         $ctx=New-Fast6d3Context $Session $Folder $binding
         Assert-Fast3aContextEqual $Claim.Record.Context $ctx -AllowNewProcess
         $expected=@(Get-Fast6cRouteSegments $Folder ([datetime]::FromFileTimeUtc([long]$Claim.Record.Items[0].DateFileTime).ToLocalTime()))

@@ -13,7 +13,7 @@ $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'Fast6d3Live.ps1')
 $lease=$null;$backupLease=$null;$session=$null;$reader=$null;$writer=$null;$observer=$null
 $status='Blocked';$reason='Preflight';$stage='Preflight';$failure=$null
-$planned=0;$batches=0;$groups=0;$moved=0;$notMoved=0;$unknown=0;$skipped=0;$recoveries=0;$launches=0;$confirmedCalls=0;$callUncertain=$false;$createdFolders=0;$newArchives=0;$ledger=$null;$summary=$null;$backupVerified=$false;$sourceRows=0;$exceptional=0
+$planned=0;$batches=0;$groups=0;$moved=0;$notMoved=0;$unknown=0;$skipped=0;$recoveries=0;$launches=0;$confirmedCalls=0;$callUncertain=$false;$createdFolders=0;$newArchives=0;$ledger=$null;$summary=$null;$backupVerified=$false;$sourceRows=0;$exceptional=0;$skipReasons=@{}
 $watch=[Diagnostics.Stopwatch]::StartNew()
 try{
     if(($Execute -or $RecoverOnly -or $Interrupt -ne 'None') -and (-not $Execute -or -not $ConfirmIsolatedProfile -or -not $AcceptReducedVerification)){throw 'Fast6d3ExplicitConsent'}
@@ -82,7 +82,12 @@ try{
         if(-not $Execute){$status='PlanReady';$reason='ReadOnlyFirstBatch';break}
         foreach($g in $route.Groups){foreach($item in $g.Items){$excluded[$item.EntryID]=$true}}
         $skipped+=$a.MetadataSkipped+$a.Allocation.Deferred.Count
+        foreach($n in @('MissingSearchKey','DuplicateSourceKey','UnknownSize','ExceptionalClassOrDate','SourceIdentityChanged')){
+            if($a.$n -gt 0){if(-not $skipReasons.ContainsKey($n)){$skipReasons[$n]=0};$skipReasons[$n]+=$a.$n}
+        }
+        foreach($deferred in $a.Allocation.Deferred){$n=[string]$deferred.Reason;if(-not $skipReasons.ContainsKey($n)){$skipReasons[$n]=0};$skipReasons[$n]++}
         foreach($g in $a.Allocation.Groups){
+            Assert-Fast6d3Session $session
             $stage='DestinationPreparation';$path=Join-Path $root (Get-Fast6d3PartName $g.Year $g.Part)
             if($path -ine $g.ArchivePst){throw 'Fast6d3ArchiveScope'}
             $name=[IO.Path]::GetFileName($path)
@@ -98,6 +103,161 @@ try{
                 if($drive.AvailableFreeSpace -lt (1GB+[decimal]$g.EstimatedGrowthBytes+$(if($existed){0}else{16MB}))){throw 'Fast6d3InsufficientSpace'}
                 $binding=Resolve-Fast6d3Destination $session $path @($g.TargetSegments) -Create
                 if(-not $existed){$newArchives++};$createdFolders+=$binding.CreatedFolders
+            }catch{
+                Assert-Fast6d3Session $session
+                $n='DestinationPreparationFailed'
+                if($_.Exception.Message -cmatch '^[A-Za-z][A-Za-z0-9]{0,100}
+                $candidate=New-Fast6d3Claim $g $ctx $binding $cutoff $owner.Hash $ledger.PreviousHash ($ledger.Sequence+1)
+                $pre=Read-Fast6d3Observation $candidate $ctx $observer.Path $TimeoutSeconds
+                $good=@(for($i=0;$i -lt $pre.Rows.Count;$i++){if($pre.Rows[$i].Disposition -ceq 'NotMovedObserved'){$g.Items[$i]}})
+                $rejected=$g.Items.Count-$good.Count
+                $skipped+=$rejected
+                if($rejected -gt 0){if(-not $skipReasons.ContainsKey('PreClaimNotUnique')){$skipReasons['PreClaimNotUnique']=0};$skipReasons['PreClaimNotUnique']+=$rejected}
+                if($good.Count -eq 0){continue}
+                $g.Items=$good
+                $claimRecord=New-Fast6d3Claim $g $ctx $binding $cutoff $owner.Hash $ledger.PreviousHash ($ledger.Sequence+1)
+            }catch{
+                Assert-Fast6d3Session $session
+                $n='PreClaimObservationFailed'
+                if($_.Exception.Message -cmatch '^[A-Za-z][A-Za-z0-9]{0,100}
+            $stage='DurableIntent'
+            $paths=Get-Fast6d3GroupPaths $dir ($ledger.Sequence+1)
+            $claim=Write-Fast5Record $paths.Intent $claimRecord
+            if($Interrupt -ceq 'AfterIntent'){$status='InterruptedAfterIntent';$reason='ControlledCheckpoint';return}
+            $stage='NativeMove'
+            $request=Convert-Fast6d3ClaimRequest $claim.Record $ctx
+            $arg=[BitConverter]::ToString([Text.Encoding]::Unicode.GetBytes($paths.Guard)).Replace('-','')
+            $launches++;$callUncertain=$true
+            $retNative=Invoke-Fast5bNative $writer.Path ('--move '+$arg) $request.Request $TimeoutSeconds
+            if($retNative.ExitCode -ne 0){throw 'Fast6d3WriterReturnedBlocked'}
+            $body=ConvertFrom-Fast5bLifecycle $retNative.Output
+            if($body.Output -cnotmatch ('^OPA-FAST2C/1 '+$claim.Record.Nonce+' Returned ([0-9]{1,10}) 1$')){throw 'Fast6d3ReturnResponse'}
+            $hr=[long]$Matches[1];if($hr -gt 4294967295){throw 'Fast6d3ReturnResponse'}
+            $confirmedCalls++;$callUncertain=$false
+            $ret=Write-Fast5Record $paths.Return ([ordered]@{Schema='OPA.Fast6d3.Return.1';IntentHash=$claim.Hash;ProviderHResult=$hr;MoveInvocations=1})
+            if($Interrupt -ceq 'AfterReturn'){$status='InterruptedAfterReturn';$reason='ControlledCheckpoint';return}
+            $stage='IndependentReceipt'
+            $r=Confirm-Fast6d3Group $session $folderMap[$g.SourceFolderId] $claim $paths $ret $path $observer.Path $TimeoutSeconds $ledger.ArchiveIds
+            if(-not $r.Settled){$unknown=$r.Observation.Unknown;$status='RecoveryRequired';$reason='UnknownPostClaim';return}
+            $groups++;$moved+=$r.Observation.MovedObserved;$notMoved+=$r.Observation.NotMovedObserved
+            $ledger.Sequence++;$ledger.PreviousHash=$r.Receipt.Hash
+            foreach($item in $claim.Record.Items){$ledger.Ids[$item.EntryId]=$true;$ledger.Keys[$item.SearchKey]=$true}
+            foreach($row in $r.Observation.Rows){if($row.Disposition -ceq 'MovedObserved'){$ledger.ArchiveIds[$ctx.DestinationStore+'|'+$row.ArchiveEntryId]=$true}}
+        }
+        $batches++
+    }
+}catch{
+    $failure=$_.Exception.GetType().Name
+    $reason=if($_.Exception.Message -cmatch '^[A-Za-z][A-Za-z0-9]{0,100}$'){$_.Exception.Message}else{'OperationFailed'}
+    $status=if($stage -cin @('DurableIntent','NativeMove','IndependentReceipt','Recovery')){'RecoveryRequired'}else{'Blocked'}
+}finally{
+    foreach($binary in @($reader,$writer,$observer)){if($null -ne $binary){$binary.Lease.Dispose()}}
+    Close-Fast6d3Session $session
+    if($null -ne $backupLease){$backupLease.Dispose()};if($null -ne $lease){$lease.Dispose()}
+    $watch.Stop()
+    [pscustomobject]@{Schema='OPA.Fast6d3.Pilot.1';Status=$status;Reason=$reason;Stage=$stage;FailureType=$failure;BackupVerifiedThisRun=$backupVerified;SourceRows=$sourceRows;ExceptionalRows=$exceptional;Planned=$planned;BatchesCompleted=$batches;GroupsCompleted=$groups;RecoveredGroups=$recoveries;MovedObserved=$moved;NotMovedObserved=$notMoved;UnknownObserved=$unknown;SkippedBeforeClaim=$skipped;SkipReasons=@($skipReasons.GetEnumerator() | Sort-Object Name | ForEach-Object {[pscustomobject]@{Reason=$_.Name;Count=$_.Value}});CreatedFolders=$createdFolders;NewArchives=$newArchives;WriterLaunches=$launches;MoveInvocations=$(if($callUncertain){$null}else{$confirmedCalls});LastAllocation=$summary;TotalMs=[math]::Round($watch.Elapsed.TotalMilliseconds,2);SafeVerified=$false;PersistentLegacyWriterFenceProven=$false;ProductionReady=$false}
+}
+){$n=$_.Exception.Message}
+                if(-not $skipReasons.ContainsKey($n)){$skipReasons[$n]=0};$skipReasons[$n]+=$g.Items.Count
+                $skipped+=$g.Items.Count;continue
+            }
+            # A failed durable binding or changed store must stop, not become a skip.
+            Register-Fast6d3PartBinding $dir $owner $ledger $g $binding
+            try{
+                $ctx=New-Fast6d3Context $session $folderMap[$g.SourceFolderId] $binding
+                $candidate=New-Fast6d3Claim $g $ctx $binding $cutoff $owner.Hash $ledger.PreviousHash ($ledger.Sequence+1)
+                $pre=Read-Fast6d3Observation $candidate $ctx $observer.Path $TimeoutSeconds
+                $good=@(for($i=0;$i -lt $pre.Rows.Count;$i++){if($pre.Rows[$i].Disposition -ceq 'NotMovedObserved'){$g.Items[$i]}})
+                $skipped+=$g.Items.Count-$good.Count
+                if($good.Count -eq 0){continue}
+                $g.Items=$good
+                $claimRecord=New-Fast6d3Claim $g $ctx $binding $cutoff $owner.Hash $ledger.PreviousHash ($ledger.Sequence+1)
+            }catch{$skipped+=$g.Items.Count;continue}
+            $stage='DurableIntent'
+            $paths=Get-Fast6d3GroupPaths $dir ($ledger.Sequence+1)
+            $claim=Write-Fast5Record $paths.Intent $claimRecord
+            if($Interrupt -ceq 'AfterIntent'){$status='InterruptedAfterIntent';$reason='ControlledCheckpoint';return}
+            $stage='NativeMove'
+            $request=Convert-Fast6d3ClaimRequest $claim.Record $ctx
+            $arg=[BitConverter]::ToString([Text.Encoding]::Unicode.GetBytes($paths.Guard)).Replace('-','')
+            $launches++;$callUncertain=$true
+            $retNative=Invoke-Fast5bNative $writer.Path ('--move '+$arg) $request.Request $TimeoutSeconds
+            if($retNative.ExitCode -ne 0){throw 'Fast6d3WriterReturnedBlocked'}
+            $body=ConvertFrom-Fast5bLifecycle $retNative.Output
+            if($body.Output -cnotmatch ('^OPA-FAST2C/1 '+$claim.Record.Nonce+' Returned ([0-9]{1,10}) 1$')){throw 'Fast6d3ReturnResponse'}
+            $hr=[long]$Matches[1];if($hr -gt 4294967295){throw 'Fast6d3ReturnResponse'}
+            $confirmedCalls++;$callUncertain=$false
+            $ret=Write-Fast5Record $paths.Return ([ordered]@{Schema='OPA.Fast6d3.Return.1';IntentHash=$claim.Hash;ProviderHResult=$hr;MoveInvocations=1})
+            if($Interrupt -ceq 'AfterReturn'){$status='InterruptedAfterReturn';$reason='ControlledCheckpoint';return}
+            $stage='IndependentReceipt'
+            $r=Confirm-Fast6d3Group $session $folderMap[$g.SourceFolderId] $claim $paths $ret $path $observer.Path $TimeoutSeconds $ledger.ArchiveIds
+            if(-not $r.Settled){$unknown=$r.Observation.Unknown;$status='RecoveryRequired';$reason='UnknownPostClaim';return}
+            $groups++;$moved+=$r.Observation.MovedObserved;$notMoved+=$r.Observation.NotMovedObserved
+            $ledger.Sequence++;$ledger.PreviousHash=$r.Receipt.Hash
+            foreach($item in $claim.Record.Items){$ledger.Ids[$item.EntryId]=$true;$ledger.Keys[$item.SearchKey]=$true}
+            foreach($row in $r.Observation.Rows){if($row.Disposition -ceq 'MovedObserved'){$ledger.ArchiveIds[$ctx.DestinationStore+'|'+$row.ArchiveEntryId]=$true}}
+        }
+        $batches++
+    }
+}catch{
+    $failure=$_.Exception.GetType().Name
+    $reason=if($_.Exception.Message -cmatch '^[A-Za-z][A-Za-z0-9]{0,100}$'){$_.Exception.Message}else{'OperationFailed'}
+    $status=if($stage -cin @('DurableIntent','NativeMove','IndependentReceipt','Recovery')){'RecoveryRequired'}else{'Blocked'}
+}finally{
+    foreach($binary in @($reader,$writer,$observer)){if($null -ne $binary){$binary.Lease.Dispose()}}
+    Close-Fast6d3Session $session
+    if($null -ne $backupLease){$backupLease.Dispose()};if($null -ne $lease){$lease.Dispose()}
+    $watch.Stop()
+    [pscustomobject]@{Schema='OPA.Fast6d3.Pilot.1';Status=$status;Reason=$reason;Stage=$stage;FailureType=$failure;BackupVerifiedThisRun=$backupVerified;SourceRows=$sourceRows;ExceptionalRows=$exceptional;Planned=$planned;BatchesCompleted=$batches;GroupsCompleted=$groups;RecoveredGroups=$recoveries;MovedObserved=$moved;NotMovedObserved=$notMoved;UnknownObserved=$unknown;SkippedBeforeClaim=$skipped;CreatedFolders=$createdFolders;NewArchives=$newArchives;WriterLaunches=$launches;MoveInvocations=$(if($callUncertain){$null}else{$confirmedCalls});LastAllocation=$summary;TotalMs=[math]::Round($watch.Elapsed.TotalMilliseconds,2);SafeVerified=$false;PersistentLegacyWriterFenceProven=$false;ProductionReady=$false}
+}
+){$n=$_.Exception.Message}
+                if(-not $skipReasons.ContainsKey($n)){$skipReasons[$n]=0};$skipReasons[$n]+=$g.Items.Count
+                $skipped+=$g.Items.Count;continue
+            }
+            $stage='DurableIntent'
+            $paths=Get-Fast6d3GroupPaths $dir ($ledger.Sequence+1)
+            $claim=Write-Fast5Record $paths.Intent $claimRecord
+            if($Interrupt -ceq 'AfterIntent'){$status='InterruptedAfterIntent';$reason='ControlledCheckpoint';return}
+            $stage='NativeMove'
+            $request=Convert-Fast6d3ClaimRequest $claim.Record $ctx
+            $arg=[BitConverter]::ToString([Text.Encoding]::Unicode.GetBytes($paths.Guard)).Replace('-','')
+            $launches++;$callUncertain=$true
+            $retNative=Invoke-Fast5bNative $writer.Path ('--move '+$arg) $request.Request $TimeoutSeconds
+            if($retNative.ExitCode -ne 0){throw 'Fast6d3WriterReturnedBlocked'}
+            $body=ConvertFrom-Fast5bLifecycle $retNative.Output
+            if($body.Output -cnotmatch ('^OPA-FAST2C/1 '+$claim.Record.Nonce+' Returned ([0-9]{1,10}) 1$')){throw 'Fast6d3ReturnResponse'}
+            $hr=[long]$Matches[1];if($hr -gt 4294967295){throw 'Fast6d3ReturnResponse'}
+            $confirmedCalls++;$callUncertain=$false
+            $ret=Write-Fast5Record $paths.Return ([ordered]@{Schema='OPA.Fast6d3.Return.1';IntentHash=$claim.Hash;ProviderHResult=$hr;MoveInvocations=1})
+            if($Interrupt -ceq 'AfterReturn'){$status='InterruptedAfterReturn';$reason='ControlledCheckpoint';return}
+            $stage='IndependentReceipt'
+            $r=Confirm-Fast6d3Group $session $folderMap[$g.SourceFolderId] $claim $paths $ret $path $observer.Path $TimeoutSeconds $ledger.ArchiveIds
+            if(-not $r.Settled){$unknown=$r.Observation.Unknown;$status='RecoveryRequired';$reason='UnknownPostClaim';return}
+            $groups++;$moved+=$r.Observation.MovedObserved;$notMoved+=$r.Observation.NotMovedObserved
+            $ledger.Sequence++;$ledger.PreviousHash=$r.Receipt.Hash
+            foreach($item in $claim.Record.Items){$ledger.Ids[$item.EntryId]=$true;$ledger.Keys[$item.SearchKey]=$true}
+            foreach($row in $r.Observation.Rows){if($row.Disposition -ceq 'MovedObserved'){$ledger.ArchiveIds[$ctx.DestinationStore+'|'+$row.ArchiveEntryId]=$true}}
+        }
+        $batches++
+    }
+}catch{
+    $failure=$_.Exception.GetType().Name
+    $reason=if($_.Exception.Message -cmatch '^[A-Za-z][A-Za-z0-9]{0,100}$'){$_.Exception.Message}else{'OperationFailed'}
+    $status=if($stage -cin @('DurableIntent','NativeMove','IndependentReceipt','Recovery')){'RecoveryRequired'}else{'Blocked'}
+}finally{
+    foreach($binary in @($reader,$writer,$observer)){if($null -ne $binary){$binary.Lease.Dispose()}}
+    Close-Fast6d3Session $session
+    if($null -ne $backupLease){$backupLease.Dispose()};if($null -ne $lease){$lease.Dispose()}
+    $watch.Stop()
+    [pscustomobject]@{Schema='OPA.Fast6d3.Pilot.1';Status=$status;Reason=$reason;Stage=$stage;FailureType=$failure;BackupVerifiedThisRun=$backupVerified;SourceRows=$sourceRows;ExceptionalRows=$exceptional;Planned=$planned;BatchesCompleted=$batches;GroupsCompleted=$groups;RecoveredGroups=$recoveries;MovedObserved=$moved;NotMovedObserved=$notMoved;UnknownObserved=$unknown;SkippedBeforeClaim=$skipped;CreatedFolders=$createdFolders;NewArchives=$newArchives;WriterLaunches=$launches;MoveInvocations=$(if($callUncertain){$null}else{$confirmedCalls});LastAllocation=$summary;TotalMs=[math]::Round($watch.Elapsed.TotalMilliseconds,2);SafeVerified=$false;PersistentLegacyWriterFenceProven=$false;ProductionReady=$false}
+}
+){$n=$_.Exception.Message}
+                if(-not $skipReasons.ContainsKey($n)){$skipReasons[$n]=0};$skipReasons[$n]+=$g.Items.Count
+                $skipped+=$g.Items.Count;continue
+            }
+            # A failed durable binding or changed store must stop, not become a skip.
+            Register-Fast6d3PartBinding $dir $owner $ledger $g $binding
+            try{
                 $ctx=New-Fast6d3Context $session $folderMap[$g.SourceFolderId] $binding
                 $candidate=New-Fast6d3Claim $g $ctx $binding $cutoff $owner.Hash $ledger.PreviousHash ($ledger.Sequence+1)
                 $pre=Read-Fast6d3Observation $candidate $ctx $observer.Path $TimeoutSeconds

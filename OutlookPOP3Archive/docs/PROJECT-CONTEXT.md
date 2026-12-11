@@ -1,5 +1,9 @@
 # PROJECT-CONTEXT — текущая точка продолжения
 
+## FAST6d3a — 11.12.2026: archive identity pinning and recovery attach
+
+Parent 62d9a4d19568c73c7e3d6af5620939d6e9b70fa4; FAST6d3 CI 48786113394 was in progress at source review, no acceptance claimed. Persist separate create-new part StoreID/RootID binding chained to owned part record; replay verifies all claims match bound destination; fail closed on missing bound files or changed archive identity, never replace a lost bound PST. Recovery may reattach already existing owned exact path (no creation of PST/folders after claim); validate local non-reparse file before attaching. Record aggregate skip reason counts and stop on session change or durable part binding failure. Three additional checks, expected24 FAST6d3/arch,661/arch,1322 total, actual pending. Same operator command as FAST6d3 below. Pilot scope only, real execution not yet tested, no production permission.
+
 ## FAST6d3 — 11.12.2026: isolated live multi-route controller
 
 Parent c102775bf26d0a14a3bcf070f26ef5839659a30a; [FAST6d2a CI 48784221102](https://github.com/paruzelk/powershell/actions/runs/48784221102) PASS 637/arch,1274 total,21 new checks; artifacts x64 16522077861,x86 16521609877. FAST6d2a accepted at CI level; no repeat.

@@ -25,6 +25,14 @@ try{
     $date=[datetime]'2026-05-01';$cutoff=[datetime]'2026-10-01'
     $items=@(for($i=1;$i -le 3;$i++){[pscustomobject]@{EntryID=('AA{0:X2}' -f $i);SearchKey=('BB{0:X2}' -f $i);DateFileTime=$date.ToFileTimeUtc();ArchiveDate=$date;FolderId='0103';DateMode='R'}})
     $g=[pscustomobject]@{Year=2026;Quarter='Q2';Part=1;SourceFolderId='0103';TargetSegments=@('2026','Q2','Inbox');Items=$items}
+    Register-Fast6d3PartBinding $dir $owner $s $g $binding
+    $s=Read-Fast6d3Ledger $dir $owner
+    Check ($s.Bindings.Count -eq 1 -and $s.Bindings['Fast2c-source.Archive-2026.pst'].Record.StoreId -ceq '0201') 'durable part binding'
+    Register-Fast6d3PartBinding $dir $owner $s $g $binding
+    Check ($s.Bindings.Count -eq 1) 'reuse exact part binding'
+    $binding.RootId='0204'
+    Reject {Register-Fast6d3PartBinding $dir $owner $s $g $binding} 'changed archive root rejected'
+    $binding.RootId='0202'
     $record=New-Fast6d3Claim $g $ctx $binding $cutoff $owner.Hash $s.PreviousHash 1
     $paths=Get-Fast6d3GroupPaths $dir 1
     $claim=Write-Fast5Record $paths.Intent $record
