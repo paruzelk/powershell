@@ -98,3 +98,16 @@ target_compile_features(OPAFast6d1Reader PRIVATE cxx_std_17)
 target_compile_definitions(OPAFast6d1Reader PRIVATE UNICODE _UNICODE OPA_FAST6D1)
 target_compile_options(OPAFast6d1Reader PRIVATE /utf-8 /EHsc)
 target_link_libraries(OPAFast6d1Reader PRIVATE advapi32)
+
+# FAST6d2: exact-group native transport for the existing isolated profile only.
+foreach(target OPAFast6d2Writer OPAFast6d2Observer)
+  add_executable(${target} Native/Fast2cPilot.cpp)
+  target_include_directories(${target} PRIVATE "${MAPI_STUB_ROOT}/include")
+  target_compile_features(${target} PRIVATE cxx_std_17)
+  target_compile_definitions(${target} PRIVATE UNICODE _UNICODE OPA_FAST4 OPA_FAST5 OPA_FAST5B OPA_FAST6D2)
+  target_compile_options(${target} PRIVATE /utf-8 /EHsc)
+  target_link_libraries(${target} PRIVATE advapi32)
+endforeach()
+target_compile_definitions(OPAFast6d2Writer PRIVATE OPA_FAST3B_WRITER)
+# Preserve observer's compile-time denial of all writable MAPI operations.
+target_compile_definitions(OPAFast6d2Observer PRIVATE OPA_FAST3A_OBSERVER)

@@ -21,15 +21,25 @@ struct PilotTable {
     ULONG rows=0,missingKeys=0,unsupported=0,missingDates=0;
 };
 struct Fast4Prior {PilotItem item;bool retry;};
-struct PilotRequest {Request pair;uint64_t lower,upper;ULONG limit;std::vector<PilotItem> items;std::vector<Fast4Prior> prior;};
+struct PilotRequest {Request pair;uint64_t lower,upper;ULONG limit;std::vector<PilotItem> items;std::vector<Fast4Prior> prior;bool sent=false;};
 PilotRequest parsePilot(std::istream& in,bool planned,bool filtered=false,bool withTail=false){
     if(in.peek()==0xef){if(in.get()!=0xef||in.get()!=0xbb||in.get()!=0xbf)throw Failure{"PilotProtocol",E_INVALIDARG};}
+#ifdef OPA_FAST6D2
+    if(line(in,32)!="OPA-FAST6D2/1")throw Failure{"PilotProtocol",E_INVALIDARG};
+#else
     if(line(in,32)!="OPA-FAST2C/1")throw Failure{"PilotProtocol",E_INVALIDARG};
+#endif
     std::ostringstream base;base<<"OPA-FAST1/3\n";
     for(size_t i=0;i<10;++i)base<<line(in,8192)<<"\n";
     std::istringstream pairInput(base.str());
     auto r=parse(pairInput,false,true);
     if(r.profile!=L"OPA-FAST2C")throw Failure{"PilotProfile",E_ACCESSDENIED};
+    bool sent=false;
+#ifdef OPA_FAST6D2
+    const auto dateMode=line(in,1);
+    if(dateMode!="R"&&dateMode!="S")throw Failure{"Fast6d2DateMode",E_INVALIDARG};
+    sent=dateMode=="S";
+#endif
     auto lower=number(line(in,20)),upper=number(line(in,20)),limit=number(line(in,PilotCountDigits));
     if(!lower||upper<=lower||upper>915148800000000000ULL||limit<1||limit>PilotMaxGroup)throw Failure{"PilotBounds",E_INVALIDARG};
     std::vector<PilotItem> items;std::set<FolderId> ids,keys;
@@ -68,12 +78,14 @@ PilotRequest parsePilot(std::istream& in,bool planned,bool filtered=false,bool w
     (void)withTail;
 #endif
     if(in.peek()!=std::char_traits<char>::eof())throw Failure{"TrailingInput",E_INVALIDARG};
-    return {std::move(r),lower,upper,static_cast<ULONG>(limit),std::move(items),std::move(prior)};
+    return {std::move(r),lower,upper,static_cast<ULONG>(limit),std::move(items),std::move(prior),sent};
 }
-PilotTable scanPilot(SystemMapi& api,IMAPIFolder* folder,uint64_t lower,uint64_t upper,bool source=false){
+ULONG pilotDateTag(bool sent){return sent?PR_CLIENT_SUBMIT_TIME:PR_MESSAGE_DELIVERY_TIME;}
+PilotTable scanPilot(SystemMapi& api,IMAPIFolder* folder,uint64_t lower,uint64_t upper,bool source=false,bool sent=false){
     LPMAPITABLE raw=nullptr;auto hr=folder->GetContentsTable(0,&raw);
     Ptr<IMAPITable> table(raw);check(hr,"PilotContents");if(!table)throw Failure{"PilotContents",E_FAIL};
-    SizedSPropTagArray(4,cols)={4,{PR_ENTRYID,PR_SEARCH_KEY,PR_MESSAGE_CLASS_A,PR_MESSAGE_DELIVERY_TIME}};
+    const ULONG dateTag=pilotDateTag(sent);
+    SizedSPropTagArray(4,cols)={4,{PR_ENTRYID,PR_SEARCH_KEY,PR_MESSAGE_CLASS_A,dateTag}};
     check(table->SetColumns(reinterpret_cast<LPSPropTagArray>(&cols),0),"PilotColumns");
     ULONG before=0,after=0;check(table->GetRowCount(0,&before),"PilotCount");
     if(before>250000)throw Failure{"PilotLimit",E_FAIL};
@@ -97,7 +109,7 @@ PilotTable scanPilot(SystemMapi& api,IMAPIFolder* folder,uint64_t lower,uint64_t
             result.keys[key].push_back(id);
             const auto& cls=row.lpProps[2];const auto& date=row.lpProps[3];
             if(cls.ulPropTag!=PR_MESSAGE_CLASS_A||!cls.Value.lpszA||std::string(cls.Value.lpszA)!="IPM.Note"){++result.unsupported;continue;}
-            if(date.ulPropTag!=PR_MESSAGE_DELIVERY_TIME){++result.missingDates;continue;}
+            if(date.ulPropTag!=dateTag){++result.missingDates;continue;}
             uint64_t ticks=(uint64_t(date.Value.ft.dwHighDateTime)<<32)|date.Value.ft.dwLowDateTime;
             if(ticks>=lower&&ticks<upper)result.eligible.push_back({std::move(id),std::move(key),ticks});
         }
@@ -391,13 +403,13 @@ std::string runPilot(const PilotRequest& p,const std::string& mode){
     PilotTable s,d;
     if(mode!="--move"){
         phase=Fast5Clock::now();
-        s=scanPilot(api,static_cast<IMAPIFolder*>(sf.get()),p.lower,p.upper,true);
-        d=scanPilot(api,static_cast<IMAPIFolder*>(df.get()),p.lower,p.upper);
+        s=scanPilot(api,static_cast<IMAPIFolder*>(sf.get()),p.lower,p.upper,true,p.sent);
+        d=scanPilot(api,static_cast<IMAPIFolder*>(df.get()),p.lower,p.upper,false,p.sent);
         tablesUs+=fast5Us(phase);scanCount+=2;
     }
     phase=Fast5Clock::now();
 #else
-    auto s=scanPilot(api,static_cast<IMAPIFolder*>(sf.get()),p.lower,p.upper,true),d=scanPilot(api,static_cast<IMAPIFolder*>(df.get()),p.lower,p.upper);
+    auto s=scanPilot(api,static_cast<IMAPIFolder*>(sf.get()),p.lower,p.upper,true,p.sent),d=scanPilot(api,static_cast<IMAPIFolder*>(df.get()),p.lower,p.upper,false,p.sent);
 #endif
     verifyProcess(outlook.h,r);std::ostringstream out;
 #ifdef OPA_FAST5
@@ -456,14 +468,14 @@ std::string runPilot(const PilotRequest& p,const std::string& mode){
 #ifdef OPA_FAST5
         writableUs=fast5Us(phase);
         phase=Fast5Clock::now();
-        s=scanPilot(api,static_cast<IMAPIFolder*>(wsf.get()),p.lower,p.upper,true);
-        d=scanPilot(api,static_cast<IMAPIFolder*>(wdf.get()),p.lower,p.upper);
+        s=scanPilot(api,static_cast<IMAPIFolder*>(wsf.get()),p.lower,p.upper,true,p.sent);
+        d=scanPilot(api,static_cast<IMAPIFolder*>(wdf.get()),p.lower,p.upper,false,p.sent);
         tablesUs+=fast5Us(phase);scanCount+=2;
         phase=Fast5Clock::now();
         validatePilotPlan(s,d,p.items);
         writableUs+=fast5Us(phase);
 #else
-        validatePilotPlan(scanPilot(api,static_cast<IMAPIFolder*>(wsf.get()),p.lower,p.upper,true),scanPilot(api,static_cast<IMAPIFolder*>(wdf.get()),p.lower,p.upper),p.items);
+        validatePilotPlan(scanPilot(api,static_cast<IMAPIFolder*>(wsf.get()),p.lower,p.upper,true,p.sent),scanPilot(api,static_cast<IMAPIFolder*>(wdf.get()),p.lower,p.upper,false,p.sent),p.items);
 #endif
         std::vector<SBinary> ids;ids.reserve(p.items.size());
         for(const auto& item:p.items){SBinary b{};b.cb=static_cast<ULONG>(item.id.size());b.lpb=const_cast<BYTE*>(item.id.data());ids.push_back(b);}
@@ -545,6 +557,18 @@ int main(int argc,char** argv){
         if(mode=="--selftest-fast4"){fast4SelfTest();std::cout<<"OPA-FAST4 SelfTest 3\n";return 0;}
 #endif
         if(mode=="--selftest"){pilotSelfTest();std::cout<<"OPA-FAST2C/1 SelfTest 6\n";return 0;}
+#ifdef OPA_FAST6D2
+        if(mode=="--selftest-fast6d2"){
+            if(pilotDateTag(false)!=PR_MESSAGE_DELIVERY_TIME||pilotDateTag(true)!=PR_CLIENT_SUBMIT_TIME)throw Failure{"Fast6d2DateTag",E_FAIL};
+            fast5SelfTest();
+            std::cout<<"OPA-FAST6D2 DateModesAndExactGroup PASS\n";return 0;
+        }
+#ifdef OPA_FAST3A_OBSERVER
+        if(mode!="--observe"&&mode!="--validate-move")throw Failure{"Arguments",E_ACCESSDENIED};
+#else
+        if(mode!="--move"&&mode!="--validate-move")throw Failure{"Arguments",E_ACCESSDENIED};
+#endif
+#endif
 #ifdef OPA_FAST3A_OBSERVER
 #ifdef OPA_FAST5B
         if(mode!="--observe"&&mode!="--validate-move"&&mode!="--plan-tail"&&mode!="--plan-filtered"&&mode!="--validate-tail")throw Failure{"Arguments",E_ACCESSDENIED};
@@ -576,7 +600,14 @@ int main(int argc,char** argv){
 #ifdef OPA_FAST4
         if(mode=="--validate-filtered"){std::cout<<"OPA-FAST2C/1 "<<nonce<<" Prior "<<p.prior.size()<<"\n";return 0;}
 #endif
-        if(mode=="--validate-plan"||mode=="--validate-move"){std::cout<<"OPA-FAST2C/1 "<<nonce<<" Valid "<<p.items.size()<<"\n";return 0;}
+        if(mode=="--validate-plan"||mode=="--validate-move"){
+#ifdef OPA_FAST6D2
+            std::cout<<"OPA-FAST6D2/1 "<<nonce<<" Valid "<<(p.sent?"S":"R")<<" "<<p.items.size()<<"\n";
+#else
+            std::cout<<"OPA-FAST2C/1 "<<nonce<<" Valid "<<p.items.size()<<"\n";
+#endif
+            return 0;
+        }
 #ifdef OPA_FAST3B_WRITER
         if(mode=="--move"){
 #ifdef OPA_FAST5B
