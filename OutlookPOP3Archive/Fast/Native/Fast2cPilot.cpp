@@ -22,7 +22,7 @@ struct PilotTable {
 };
 struct Fast4Prior {PilotItem item;bool retry;};
 struct PilotRequest {Request pair;uint64_t lower,upper;ULONG limit;std::vector<PilotItem> items;std::vector<Fast4Prior> prior;};
-PilotRequest parsePilot(std::istream& in,bool planned,bool filtered=false){
+PilotRequest parsePilot(std::istream& in,bool planned,bool filtered=false,bool withTail=false){
     if(in.peek()==0xef){if(in.get()!=0xef||in.get()!=0xbb||in.get()!=0xbf)throw Failure{"PilotProtocol",E_INVALIDARG};}
     if(line(in,32)!="OPA-FAST2C/1")throw Failure{"PilotProtocol",E_INVALIDARG};
     std::ostringstream base;base<<"OPA-FAST1/3\n";
@@ -53,6 +53,19 @@ PilotRequest parsePilot(std::istream& in,bool planned,bool filtered=false){
             prior.push_back({{std::move(id),std::move(key),date},retry=="1"});
         }
     }
+#endif
+#ifdef OPA_FAST5B
+    if(withTail){
+        const auto count=number(line(in,3));
+        if(!count||count>500||!items.empty())throw Failure{"Fast5bTailBounds",E_INVALIDARG};
+        for(uint64_t i=0;i<count;++i){
+            auto id=hex(line(in,8192)),key=hex(line(in,8192));auto date=number(line(in,20));
+            if(date<lower||date>=upper||!ids.insert(id).second||!keys.insert(key).second)throw Failure{"Fast5bTailIdentity",E_INVALIDARG};
+            items.push_back({std::move(id),std::move(key),date});
+        }
+    }
+#else
+    (void)withTail;
 #endif
     if(in.peek()!=std::char_traits<char>::eof())throw Failure{"TrailingInput",E_INVALIDARG};
     return {std::move(r),lower,upper,static_cast<ULONG>(limit),std::move(items),std::move(prior)};
@@ -255,6 +268,44 @@ void fast5SelfTest(){
     if(observation.moved!=498||observation.notMoved!=1||observation.unknown!=1)throw Failure{"Fast5SelfTest",E_FAIL};
 }
 #endif
+#ifdef OPA_FAST5B
+// The timestamp is set before function-scope destruction, after the body
+// has been materialized. The caller measures cleanup through return.
+Fast5Clock::time_point fast5bBodyEnd,fast5bWritableEnd;
+uint64_t fast5bWritableCleanupUs=0;
+void fast5bEmit(const std::string& nonce,const std::string& body,uint64_t parseUs,uint64_t guardUs,uint64_t runUs,uint64_t outerCleanupUs){
+    auto t=Fast5Clock::now();
+    std::cout<<"OPA-FAST2C/1 "<<nonce<<" "<<body<<std::flush;
+    auto flushUs=fast5Us(t);
+    std::cout<<"Lifecycle "<<parseUs<<" "<<guardUs<<" "<<runUs<<" "<<fast5bWritableCleanupUs<<" "<<outerCleanupUs<<" "<<flushUs<<"\n"<<std::flush;
+}
+std::string fast5bPlanBody(const PilotTable& s,const PilotTable& d,const PilotRequest& p,bool withTail){
+    auto selected=selectFast4(s,d,p.prior,p.limit);
+    std::ostringstream out;
+    out<<"Plan "<<selected.items.size()<<"\n";
+    for(const auto& item:selected.items)out<<pilotHex(item.id)<<" "<<pilotHex(item.key)<<" "<<item.date<<"\n";
+    out<<"Skips "<<s.missingKeys<<" "<<s.unsupported<<" "<<s.missingDates<<" "<<selected.duplicate<<" "<<selected.collision<<" "<<selected.history<<" "<<selected.ready<<"\n";
+    if(withTail){
+        std::ostringstream rows;auto observation=observePilot(s,d,p.items,rows);
+        out<<"Tail "<<observation.moved<<" "<<observation.notMoved<<" "<<observation.unknown<<" "<<s.rows<<" "<<d.rows<<"\n"<<rows.str();
+    }
+    return out.str();
+}
+void fast5bSelfTest(){
+    PilotTable s,d;PilotRequest p{};p.limit=1;
+    PilotItem a{{1},{11},100},b{{2},{12},110};
+    s.ids={{2}};s.keys[{12}]={{2}};s.eligible={b};s.rows=1;
+    d.ids={{9}};d.keys[{11}]={{9}};d.eligible={{{9},{11},100}};d.rows=1;
+    p.items={a};p.prior={{a,false}};
+    auto body=fast5bPlanBody(s,d,p,true);
+    if(body!="Plan 1\n02 0C 110\nSkips 0 0 0 0 0 0 1\nTail 1 0 0 1 1\nM 09\n")throw Failure{"Fast5bSelfTest",E_FAIL};
+    d.eligible[0].date=101;
+    body=fast5bPlanBody(s,d,p,true);
+    if(body.find("Tail 0 0 1 1 1\nU\n")==std::string::npos)throw Failure{"Fast5bSelfTest",E_FAIL};
+    s.eligible.clear();body=fast5bPlanBody(s,d,p,true);
+    if(body.find("Plan 0\n")==std::string::npos||body.find("Tail 0 0 1 1 1\nU\n")==std::string::npos)throw Failure{"Fast5bSelfTest",E_FAIL};
+}
+#endif
 std::string runPilot(const PilotRequest& p,const std::string& mode){
 #ifdef OPA_FAST5
     auto phase=Fast5Clock::now();
@@ -288,6 +339,13 @@ std::string runPilot(const PilotRequest& p,const std::string& mode){
     verifyProcess(outlook.h,r);std::ostringstream out;
 #ifdef OPA_FAST5
     auto timing=[&](){out<<"Timing "<<contextUs<<" "<<tablesUs<<" "<<writableUs<<" "<<actionUs<<" "<<scanCount<<"\n";};
+#endif
+#ifdef OPA_FAST5B
+    if(mode=="--plan-filtered"||mode=="--plan-tail"){
+        out<<fast5bPlanBody(s,d,p,mode=="--plan-tail");
+        actionUs=fast5Us(phase);timing();
+        auto body=out.str();fast5bBodyEnd=Fast5Clock::now();return body;
+    }
 #endif
 #ifdef OPA_FAST4
     if(mode=="--plan-filtered"){
@@ -354,13 +412,23 @@ std::string runPilot(const PilotRequest& p,const std::string& mode){
         actionUs=fast5Us(phase);
 #endif
         out<<"Returned "<<static_cast<uint32_t>(hr)<<" 1\n";
+#ifdef OPA_FAST5B
+        fast5bWritableEnd=Fast5Clock::now();
+#endif
 #endif
     }
+#if defined(OPA_FAST5B) && !defined(OPA_FAST3A_OBSERVER)
+    if(mode=="--move")fast5bWritableCleanupUs=fast5Us(fast5bWritableEnd);
+#endif
 #ifdef OPA_FAST5
     if(mode!="--move")actionUs=fast5Us(phase);
     timing();
 #endif
+#ifdef OPA_FAST5B
+    auto body=out.str();fast5bBodyEnd=Fast5Clock::now();return body;
+#else
     return out.str();
+#endif
 }
 #ifdef OPA_FAST3B_WRITER
 // The controller creates the durable Intent before launch. CREATE_NEW is
@@ -392,6 +460,9 @@ int main(int argc,char** argv){
         if(argc!=2)throw Failure{"Arguments",E_INVALIDARG};
         std::string mode=argv[1];
 #endif
+#ifdef OPA_FAST5B
+        if(mode=="--selftest-fast5b"){fast5bSelfTest();std::cout<<"OPA-FAST5B SelfTest 3\n";return 0;}
+#endif
 #ifdef OPA_FAST5
         if(mode=="--selftest-fast5"){fast5SelfTest();std::cout<<"OPA-FAST5 SelfTest 3\n";return 0;}
 #endif
@@ -400,27 +471,61 @@ int main(int argc,char** argv){
 #endif
         if(mode=="--selftest"){pilotSelfTest();std::cout<<"OPA-FAST2C/1 SelfTest 6\n";return 0;}
 #ifdef OPA_FAST3A_OBSERVER
+#ifdef OPA_FAST5B
+        if(mode!="--observe"&&mode!="--validate-move"&&mode!="--plan-tail"&&mode!="--plan-filtered"&&mode!="--validate-tail")throw Failure{"Arguments",E_ACCESSDENIED};
+#else
         if(mode!="--observe"&&mode!="--validate-move")throw Failure{"Arguments",E_ACCESSDENIED};
+#endif
 #else
 #ifdef OPA_FAST4
+#ifdef OPA_FAST5B
+        // New writer is only used for exact claims; planning is compiled into the observer.
+        if(mode!="--move"&&mode!="--validate-move")throw Failure{"Arguments",E_INVALIDARG};
+#else
         if(mode!="--plan-filtered"&&mode!="--validate-filtered"&&mode!="--move"&&mode!="--observe"&&mode!="--validate-move")throw Failure{"Arguments",E_INVALIDARG};
+#endif
 #else
         if(mode!="--plan"&&mode!="--move"&&mode!="--observe"&&mode!="--validate-plan"&&mode!="--validate-move")throw Failure{"Arguments",E_INVALIDARG};
 #endif
 #endif
         if(_setmode(_fileno(stdin),_O_BINARY)==-1)throw Failure{"InputMode",E_FAIL};
+#ifdef OPA_FAST5B
+        auto parseStart=Fast5Clock::now();
+        const bool withTail=mode=="--plan-tail"||mode=="--validate-tail";
+        auto p=parsePilot(std::cin,mode=="--move"||mode=="--observe"||mode=="--validate-move",mode=="--plan-filtered"||withTail,withTail);nonce=p.pair.nonce;
+        const auto parseUs=fast5Us(parseStart);
+        if(mode=="--validate-tail"){std::cout<<"OPA-FAST2C/1 "<<nonce<<" TailValid "<<p.items.size()<<" Prior "<<p.prior.size()<<"\n";return 0;}
+#else
         auto p=parsePilot(std::cin,mode=="--move"||mode=="--observe"||mode=="--validate-move",mode=="--plan-filtered"||mode=="--validate-filtered");nonce=p.pair.nonce;
+#endif
 #ifdef OPA_FAST4
         if(mode=="--validate-filtered"){std::cout<<"OPA-FAST2C/1 "<<nonce<<" Prior "<<p.prior.size()<<"\n";return 0;}
 #endif
         if(mode=="--validate-plan"||mode=="--validate-move"){std::cout<<"OPA-FAST2C/1 "<<nonce<<" Valid "<<p.items.size()<<"\n";return 0;}
 #ifdef OPA_FAST3B_WRITER
         if(mode=="--move"){
+#ifdef OPA_FAST5B
+            auto guardStart=Fast5Clock::now();
+#endif
             Handle guard{claimFast3b(argv[2])};
+#ifdef OPA_FAST5B
+            auto guardUs=fast5Us(guardStart);auto start=Fast5Clock::now();
+            auto result=runPilot(p,mode);
+            auto runUs=fast5Us(start),cleanupUs=fast5Us(fast5bBodyEnd);
+            fast5bEmit(nonce,result,parseUs,guardUs,runUs,cleanupUs);return 0;
+#else
             auto result=runPilot(p,mode);std::cout<<"OPA-FAST2C/1 "<<nonce<<" "<<result;return 0;
+#endif
         }
 #endif
+#ifdef OPA_FAST5B
+        auto start=Fast5Clock::now();
+        auto result=runPilot(p,mode);
+        auto runUs=fast5Us(start),cleanupUs=fast5Us(fast5bBodyEnd);
+        fast5bEmit(nonce,result,parseUs,0,runUs,cleanupUs);return 0;
+#else
         auto result=runPilot(p,mode);std::cout<<"OPA-FAST2C/1 "<<nonce<<" "<<result;return 0;
+#endif
     }catch(const Failure& e){std::cout<<"OPA-FAST2C/1 "<<nonce<<" Blocked "<<e.stage<<" "<<static_cast<uint32_t>(e.hr)<<"\n";return 2;}
     catch(...){std::cout<<"OPA-FAST2C/1 "<<nonce<<" Blocked Unexpected 0\n";return 3;}
 }
