@@ -1,4 +1,4 @@
-name: OutlookPOP3Archive FAST6d4 multi-route preclaim host Windows
+name: OutlookPOP3Archive FAST6d4a multi-route preclaim host Windows
 on:
   push:
     branches: [feature/outlookpop3archive-2.6.5-fast]
@@ -12,10 +12,10 @@ permissions:
   contents: read
 env:
   # Update this single build label for every new Fast build; do not append the commit SHA to artifact names.
-  OPA_FAST_BUILD: FAST6d4
+  OPA_FAST_BUILD: FAST6d4a
 jobs:
   fast1:
-    name: FAST6d4 ${{ matrix.arch }} build and synthetic checks
+    name: FAST6d4a ${{ matrix.arch }} build and synthetic checks
     runs-on: windows-2022
     timeout-minutes: 20
     strategy:
@@ -87,7 +87,7 @@ jobs:
           & ./OutlookPOP3Archive/Fast/Test-OPAFast6bSynthetic.ps1 -SafeSourcePath (Resolve-Path 'OutlookPOP3Archive/Core/Archive/ARCH4Batch.ps1').Path
           # Test route planner using the original frozen grouping helper.
           New-Item -ItemType Directory -Path OutlookPOP3Archive/Fast/SafeReference -Force | Out-Null
-          Copy-Item OutlookPOP3Archive/Core/Archive/ArchiveGrouping.ps1 OutlookPOP3Archive/Fast/SafeReference/
+          foreach($file in @('SystemFolders.ps1','ArchivePlanner.ps1','ArchiveSelector.ps1','ArchiveGrouping.ps1')){Copy-Item (Join-Path 'OutlookPOP3Archive/Core/Archive' $file) OutlookPOP3Archive/Fast/SafeReference/ -ErrorAction Stop}
           & ./OutlookPOP3Archive/Fast/Test-OPAFast6cSynthetic.ps1
           & ./OutlookPOP3Archive/Fast/Test-OPAFast6c1Synthetic.ps1
           & ./OutlookPOP3Archive/Fast/Test-OPAFast6c2Synthetic.ps1

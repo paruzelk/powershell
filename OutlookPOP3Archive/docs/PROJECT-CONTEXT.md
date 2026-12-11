@@ -1,5 +1,9 @@
 # PROJECT-CONTEXT — текущая точка продолжения
 
+## FAST6d4a — 11.12.2026: complete CI SafeReference dependencies
+
+Parent e5b58f6f9a3323caad4d9f02c6eb4099f002b3a7; [FAST6d4 CI 48791882719](https://github.com/paruzelk/powershell/actions/runs/48791882719) FAIL x86/x64: native compilation and all 661 previous checks/arch passed, new fixture failed loading Fast6d3Live due to missing SafeReference/SystemFolders.ps1 before running FAST6d4 checks. CI had staged only ArchiveGrouping.ps1. Stage the same four frozen reference files used by artifact packaging before tests. No runtime changes, no test removed, expected17 new checks/arch,678/arch,1356 total; actual pending. Same existing-pilot command as FAST6d4. SAFE-STABLE/RDS untouched.
+
 ## FAST6d4 — 11.12.2026: multi-route preclaim host and phase timings
 
 Parent dbbc0d115278f67326a31cf8e8a24f68da7e232a; [FAST6d3b CI 48787503285](https://github.com/paruzelk/powershell/actions/runs/48787503285) PASS 661/arch,1322 total,24 new checks; x64 16524293309,x86 16523952224. Operator live isolated PlanReady 3570 rows/500 allocated/3 groups/2 new parts 8311.8ms; execute 1000/1000 moved,4 groups,2 batches,2 archives,8 folders,62656.59ms; next AfterReturn 500 planned,one Move,36175.22ms; RecoverOnly independently confirmed500,zero new Move,15848.73ms. No unknown/skip, 1500 total verified at reduced-evidence level. Accepted no repeat. Only Received mode live; persistent legacy writer fence and original Safe history integration still open.
