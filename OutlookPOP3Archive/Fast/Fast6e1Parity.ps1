@@ -6,21 +6,31 @@ $reference=Join-Path $PSScriptRoot 'SafeReference'
 . (Join-Path $reference 'ArchivePlanner.ps1')
 . (Join-Path $reference 'ArchiveGrouping.ps1')
 . (Join-Path $PSScriptRoot 'Fast1CandidateComparison.ps1')
+. (Join-Path $PSScriptRoot 'Fast6e1aSelector.ps1')
+. (Join-Path $PSScriptRoot 'Fast6e1aStability.ps1')
 function Get-Fast1SafeSnapshot {
     param($Namespace,$Store,$Root,[datetime]$Cutoff)
     Clear-OPAWellKnownFolderCache
     $map=Get-OPAWellKnownFolderEntryIds -Store $Store
     $folders=@(Get-OPAEligiblePop3MailFolders -RootFolder $Root -WellKnownEntryIdMap $map -IncludeRootMail -IncludeEmptyFolders)
     if($folders.Count -gt 4096){throw 'ParityLimit'}
+    $allIds=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $byId=@{};$rows=0;$meta=[Collections.Generic.List[object]]::new();$all=[Collections.Generic.List[object]]::new()
     foreach($f in $folders){
         $id=[string]$f.EntryID;$path=[string]$f.FolderPath
         if($id -notmatch '^(?:[0-9A-Fa-f]{2}){1,4096}$' -or $byId.ContainsKey($id) -or [string]$f.StoreID -ine [string]$Store.StoreID){throw 'ParityFolderIdentity'}
         $sent=Test-OPASentLikeFolder -Name ([string]$f.Name) -EntryID $id -WellKnownEntryIdMap $map -FolderPath $path -Store $Store
         [void](Get-OPAArchiveTargetPath -ReceivedTime ([datetime]'2020-01-01') -SourceFolderPath $path -SourceFolderName ([string]$f.Name) -Grouping YearQuarter)
-        $r=Get-OPAARCH8e5aRankedFolderRows -Folder $f -Limit 250000 -OlderThanCutoff $Cutoff -PreferSentOn:$sent -Namespace $Namespace
+        try{
+            $r=Get-Fast6e1aFolderRows -Folder $f -Limit 250000 -OlderThanCutoff $Cutoff -PreferSentOn:$sent -Namespace $Namespace
+        }catch{
+            if($_.Exception.Message -cin @('ARCH8e5a table count mismatch.','ARCH8e5a excess table rows.','ARCH8e5a incomplete or changed folder table.')){throw 'SafeSnapshotChanged'}
+            throw
+        }
         $rows+=[int]$r.Rows;if($rows -gt 250000){throw 'ParityLimit'}
-        $m=[pscustomobject]@{Id=$id;Folder=$f;Path=$path;Name=[string]$f.Name;Sent=[bool]$sent;Count=[int]$r.Rows}
+        $allIds.UnionWith($r.SeenIds)
+        if($allIds.Count -ne $rows){throw 'ParityDuplicateRow'}
+        $m=[pscustomobject]@{Id=$id;Folder=$f;Path=$path;Name=[string]$f.Name;Sent=[bool]$sent;Count=[int]$r.Rows;SeenIds=$r.SeenIds}
         $byId[$id]=$m;[void]$meta.Add($m)
         foreach($c in @($r.Candidates)){
             [void]$all.Add([pscustomobject]@{EntryID=[string]$c.EntryID;FolderId=$id;ArchiveDate=[datetime]$c.ArchiveDate;Route=(Get-Fast1Route $m ([datetime]$c.ArchiveDate))})
@@ -46,7 +56,9 @@ function Get-Fast1ParityContext {param($Context,[datetime]$Cutoff,[string]$Sourc
         $snapshot=Get-Fast1SafeSnapshot $ns $store $root $Cutoff
         $watch.Stop()
         return [pscustomobject]@{App=$app;Namespace=$ns;Store=$store;Root=$root;Snapshot=$snapshot;ElapsedMs=[math]::Round($watch.Elapsed.TotalMilliseconds,1)}
-    }catch{Release-OPAComObject $root;Release-OPAComObject $store;Release-OPAComObject $ns;Release-OPAComObject $app;throw 'SafeSnapshotIncomplete'}
+    }catch{Release-OPAComObject $root;Release-OPAComObject $store;Release-OPAComObject $ns;Release-OPAComObject $app
+        if($_.Exception.Message -ceq 'SafeSnapshotChanged'){throw}
+        throw 'SafeSnapshotIncomplete'}
 }
 function Close-Fast1ParityContext {param($Session)
     # Shared RCWs can be retained by Outlook; do not final-release or close Outlook.
@@ -57,7 +69,7 @@ function Get-Fast1ParityRequest {param($Snapshot)
     foreach($f in $Snapshot.Snapshot.Folders){[void]$lines.Add($f.Id);[void]$lines.Add($(if($f.Sent){'S'}else{'R'}))}
     return ($lines -join [string][char]10)+[char]10
 }
-function Compare-Fast1Parity {param($Snapshot,[string]$Output,[string]$Nonce,[datetime]$Cutoff,[int]$BatchSize,[string]$HistoryDirectory,[string]$SourcePst,[string]$ProfileName,$LiveLease,$SourceContext,[int]$TimeoutSeconds,[switch]$PlanRoutes)
+function Compare-Fast1Parity {param($Snapshot,[string]$Output,[string]$Nonce,[datetime]$Cutoff,[int]$BatchSize,[string]$HistoryDirectory,[string]$SourcePst,[string]$ProfileName,$LiveLease,$SourceContext,[int]$TimeoutSeconds,[switch]$PlanRoutes,[switch]$RequireStableRows)
     . (Join-Path $PSScriptRoot 'Fast6d1Metadata.ps1')
     $metadata=@{};$keyCounts=@{}
     if($Output.Length -gt 33555000){throw 'ParityLimit'}
@@ -95,21 +107,22 @@ function Compare-Fast1Parity {param($Snapshot,[string]$Output,[string]$Nonce,[da
         $rows+=$count
     }
     if($cursor -ne $lines.Count-1 -or $lines[$cursor] -cnotmatch '^Z ([0-9]{1,6})$' -or [int]$Matches[1] -ne $rows){throw 'InvalidParityResponse'}
+    $watch=[Diagnostics.Stopwatch]::StartNew()
     $second=Get-Fast1SafeSnapshot $Snapshot.Namespace $Snapshot.Store $Snapshot.Root $Cutoff
-    $stable=($second.Rows -eq $first.Rows -and $second.Folders.Count -eq $first.Folders.Count)
-    $folderMap=@{};foreach($f in $second.Folders){$folderMap[$f.Id]=$f}
-    foreach($f in $first.Folders){if(-not $folderMap.ContainsKey($f.Id) -or $folderMap[$f.Id].Count -ne $f.Count -or $folderMap[$f.Id].Sent -ne $f.Sent -or $folderMap[$f.Id].Path -cne $f.Path){$stable=$false}}
-    $drift=Compare-Fast1CandidateSets -Safe $first.Candidates -Native $second.Candidates -BatchSize $BatchSize
-    $stable=$stable -and $drift.Equal
-    $cmp=Compare-Fast1CandidateSets -Safe $first.Candidates -Native $native.ToArray() -BatchSize $BatchSize -AllowDateTolerance -Cutoff $Cutoff
-    $match=$stable -and $cmp.Equal -and $rows -eq $first.Rows -and $folderCountMismatch -eq 0
+    $watch.Stop()
+    $decision=Compare-Fast6e1aSnapshots -First $first -Second $second -Metadata $metadata -NativeCandidates $native.ToArray() -BatchSize $BatchSize -Cutoff $Cutoff -RequireStableRows:$RequireStableRows
+    $stable=$decision.Stable
+    $cmp=$decision.Comparison
+    $match=$decision.Match
     $pass=$match -and $first.Candidates.Count -gt 0
-    $status=if(-not $stable){'Inconclusive'}elseif($pass){'RawSelectionMatched'}elseif($match){'NoRawCandidates'}else{'SelectionMismatch'}
-    $result=[pscustomobject]@{Status=$status;Reason=$(if(-not $stable){'SafeSnapshotChanged'}elseif($pass){'ReadOnlyRawCandidateParity'}elseif($match){'EmptyRawCandidateSet'}else{'CandidateOrCountMismatch'});Bits=$bits;HierarchyRows=$hier;SafeFolders=$first.Folders.Count;SafeRows=$first.Rows;NativeRows=$rows;SafeCandidates=$first.Candidates.Count;NativeCandidates=$native.Count;SafeOnly=$cmp.SafeOnly;NativeOnly=$cmp.NativeOnly;DateMismatch=$cmp.DateMismatch;RouteMismatch=$cmp.RouteMismatch;RankMismatch=$cmp.RankMismatch;ExceptionalNativeRows=$exceptional;FolderCountMismatch=$folderCountMismatch;SafeStable=$stable;RawSelectionParityProven=$pass}
+    $status=if(-not $match -and -not $stable){'Inconclusive'}elseif($pass){'RawSelectionMatched'}elseif($match){'NoRawCandidates'}else{'SelectionMismatch'}
+    $result=[pscustomobject]@{Status=$status;Reason=$(if(-not $match -and -not $stable){'SafeSnapshotChanged'}elseif($decision.Details.OutsideSelectionGrowthAccepted){'OutsideSelectionGrowth'}elseif($pass){'ReadOnlyRawCandidateParity'}elseif($match){'EmptyRawCandidateSet'}else{'CandidateOrCountMismatch'});Bits=$bits;HierarchyRows=$hier;SafeFolders=$first.Folders.Count;SafeRows=$first.Rows;NativeRows=$rows;SafeCandidates=$first.Candidates.Count;NativeCandidates=$native.Count;SafeOnly=$cmp.SafeOnly;NativeOnly=$cmp.NativeOnly;DateMismatch=$cmp.DateMismatch;RouteMismatch=$cmp.RouteMismatch;RankMismatch=$cmp.RankMismatch;ExceptionalNativeRows=$exceptional;FolderCountMismatch=$folderCountMismatch;SafeStable=$stable;RawSelectionParityProven=$pass}
     foreach($name in @('CutoffMismatch','NativeUnadjustedDateMismatch','DateToleranceAccepted','DateDeltaMaxTicks','DateDeltaSubMillisecond','DateDeltaSubSecond','UnresolvedDateDeltaMaxTicks','UnadjustedRankMismatch','NearTieRankAccepted')){$result | Add-Member NoteProperty $name $cmp.$name}
     $result | Add-Member NoteProperty DateToleranceSeconds 1
+    $result | Add-Member NoteProperty Stability $decision.Details
+    $result | Add-Member NoteProperty SafeSecondScanMs ([math]::Round($watch.Elapsed.TotalMilliseconds,1))
     $history=$null
-    if($PlanRoutes -and $HistoryDirectory -and $stable -and $match){
+    if($PlanRoutes -and $HistoryDirectory -and $match){
         . (Join-Path $PSScriptRoot 'Fast6cRouting.ps1')
         $inventory=@(Get-Fast6cArchiveInventory $SourcePst)
         $history=& (Join-Path $PSScriptRoot 'Test-OPAFast6e1LiveHistory.ps1') -HistoryDirectory $HistoryDirectory -OriginalSourcePst $SourcePst -SourceStoreId ([string]$Snapshot.Store.StoreID) -ProfileName $ProfileName -ExistingArchiveParts $inventory.Count -LiveLease $LiveLease -SourceContext $SourceContext -TimeoutSeconds $TimeoutSeconds -CompareCandidates -ReplayProofs -SafeCandidates $first.Candidates -NativeCandidates $native.ToArray() -BatchSize $BatchSize -RouteFolders $first.Folders -RouteArchiveParts $inventory -RouteCutoff $Cutoff -RouteNamespace $Snapshot.Namespace -NativeMetadata $metadata -NativeKeyCounts $keyCounts

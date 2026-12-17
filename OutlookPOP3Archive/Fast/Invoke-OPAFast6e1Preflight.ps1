@@ -9,10 +9,17 @@ param(
     [ValidateRange(5,120)][int]$TimeoutSeconds=45,
 
     [ValidateRange(1,120)][int]$OlderThanMonths=12,
-    [ValidateRange(1,500)][int]$BatchSize=500
+    [ValidateRange(1,500)][int]$BatchSize=500,
+    [ValidateRange(1,5)][int]$MaxAttempts=3,
+    [ValidateRange(0,60)][int]$RetryDelaySeconds=5,
+    [switch]$RequireStableRows
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot 'Fast6e1aStability.ps1')
+$cutoff=(Get-Date).AddMonths(-$OlderThanMonths)
+
+function Invoke-Fast6e1aAttempt {
 $CompareSelection=$true;$PlanRoutes=$true;$ProbeTransferPair=$false;$HistoryDirectory='';$liveLease=$null;$sharedHeld=$false
 . (Join-Path $PSScriptRoot 'Fast6e1Pop3.ps1')
 # Only fixed protocol metadata can leave the controller. Never echo helper streams,
@@ -92,7 +99,7 @@ function Get-Context {
 }
 $status='Blocked';$reason='Input';$folders=0;$bits=0;$proc=$null;$outTask=$null;$errTask=$null
 $nativeExit=$null;$nativeStage=$null;$nativeHr=$null;$nativeCorrelated=$false
-$pairResult=$null;$pairContext=$null;$parityResult=$null;$paritySession=$null;$safeMs=0;$nativeMs=0;$cutoff=(Get-Date).AddMonths(-$OlderThanMonths)
+$pairResult=$null;$pairContext=$null;$parityResult=$null;$paritySession=$null;$safeMs=0;$nativeMs=0;$history=$null
 try{
     if(-not $ConfirmTestDiscovery -or -not $ProfileName.Trim()){throw 'ExplicitTestDiscoveryRequired'}
     $source=Assert-LocalFile $SourcePst '.pst'
@@ -144,7 +151,7 @@ try{
         if($ProbeTransferPair){
             $pairResult=ConvertFrom-Fast2bPairReport -Output $rawOutput -Nonce $nonce;$bits=$pairResult.Bits;$nativeCorrelated=$true
         }elseif($CompareSelection){
-            $parityResult=Compare-Fast1Parity -Snapshot $paritySession -Output $rawOutput -Nonce $nonce -Cutoff $cutoff -BatchSize $BatchSize -HistoryDirectory $HistoryDirectory -SourcePst $source -ProfileName $ProfileName -LiveLease $liveLease -SourceContext $ctx -TimeoutSeconds $TimeoutSeconds -PlanRoutes:$PlanRoutes
+            $parityResult=Compare-Fast1Parity -Snapshot $paritySession -Output $rawOutput -Nonce $nonce -Cutoff $cutoff -BatchSize $BatchSize -HistoryDirectory $HistoryDirectory -SourcePst $source -ProfileName $ProfileName -LiveLease $liveLease -SourceContext $ctx -TimeoutSeconds $TimeoutSeconds -PlanRoutes:$PlanRoutes -RequireStableRows:$RequireStableRows
             $bits=$parityResult.Bits;$folders=$parityResult.HierarchyRows;$nativeCorrelated=$true
         }else{
             if($rawOutput.Length -gt 256){throw 'InvalidHelperOutput'}
@@ -164,6 +171,7 @@ try{
 }catch{
     $reason='DiscoveryFailed'
     if($_.Exception.Message -cmatch '^[A-Za-z][A-Za-z0-9]{0,63}$'){$reason=$_.Exception.Message}
+    if($reason -ceq 'SafeSnapshotChanged' -and $null -eq $parityResult){$status='Inconclusive'}
 }finally{
     if($null -ne $paritySession){try{Close-Fast1ParityContext $paritySession}catch{}}
     if($null -ne $proc){
@@ -182,6 +190,8 @@ if($CompareSelection){
     $result | Add-Member NoteProperty SafeFirstScanMs $safeMs
     $result | Add-Member NoteProperty NativeProcessMs $nativeMs
     if($null -ne $parityResult){
+        foreach($prop in $parityResult.Stability.PSObject.Properties){$result | Add-Member NoteProperty $prop.Name $prop.Value}
+        $result | Add-Member NoteProperty SafeSecondScanMs $parityResult.SafeSecondScanMs
         foreach($key in @('SafeFolders','SafeRows','NativeRows','SafeCandidates','NativeCandidates','SafeOnly','NativeOnly','DateMismatch','RouteMismatch','RankMismatch','ExceptionalNativeRows','FolderCountMismatch','SafeStable','RawSelectionParityProven','CutoffMismatch','DateToleranceSeconds','NativeUnadjustedDateMismatch','DateToleranceAccepted','DateDeltaMaxTicks','DateDeltaSubMillisecond','DateDeltaSubSecond','UnresolvedDateDeltaMaxTicks','UnadjustedRankMismatch','NearTieRankAccepted')){
             $result | Add-Member NoteProperty $key $parityResult.$key
         }
@@ -220,7 +230,8 @@ if($PlanRoutes -and $status -cin @('RawSelectionMatched','NoRawCandidates') -and
     $result | Add-Member NoteProperty DestinationIdentityProven $false
 }
 
-$result.Schema='OPA.Fast6e1.Pop3Preflight.1'
+$result.Schema='OPA.Fast6e1a.Pop3Preflight.1'
+if($reason -ceq 'SafeSnapshotChanged' -and $null -eq $parityResult){$result | Add-Member NoteProperty SnapshotChange 'TableChangedDuringScan'}
 if($null -ne $parityResult -and $null -ne $parityResult.HistoryResult){
     $h=$parityResult.HistoryResult
     foreach($name in @('ProofReplayStatus','RecordedProofReplayMatched','UnclassifiedEntries','ReplayedCheckpoints','ReplayFailedCheckpoints','RoutePlanStatus','RoutePlanReason','MetadataAllocation','HistorySnapshotDigest','SharedLeaseHeld','IndexedArchivePaths','NativePreclaimGroups','NativeReadyObserved')){
@@ -231,13 +242,23 @@ if($null -eq $result.PSObject.Properties['RouteHistoryFiltered']){$result | Add-
 
 $result | Add-Member NoteProperty RawSelectionStatus $status
 $result | Add-Member NoteProperty SharedLeasesAcquired $sharedHeld
-$result | Add-Member NoteProperty OriginalSafeHistoryRead $true
+$result | Add-Member NoteProperty OriginalSafeHistoryRead ($null -ne $history -and $history.OriginalSafeHistoryRead)
 $result | Add-Member NoteProperty PersistentLegacyWriterFenceProven $false
 $result | Add-Member NoteProperty JournalWrites 0
 if($result.RouteHistoryFiltered -and $null -ne $result.PSObject.Properties['RecordedProofReplayMatched'] -and $result.RecordedProofReplayMatched -and $result.SnapshotUnchanged){
+    $result | Add-Member NoteProperty AllAllocatedRowsReady ($result.MetadataAllocation.Allocated -gt 0 -and $result.MetadataAllocation.Allocated -eq $result.NativeReadyObserved -and @($result.DestinationStates | Where-Object { $_.State -cne 'PreclaimMatched' }).Count -eq 0)
+    $result | Add-Member NoteProperty HistoryStructuralStatus $result.HistoryStatus
+    $result | Add-Member NoteProperty HistoryStructuralReason $result.HistoryReason
+    $result.HistoryStatus=$result.ProofReplayStatus
+    $result.HistoryReason=$result.RoutePlanReason
+    # Only the ordinary read-only projection is proven. No legacy retry-selector or write guarantee.
+    $result.HistoryFilteredSelectionProven=($result.HistoryProjectedParityProven -and $result.ProjectedSetsMatch -and $result.SafeProjectedPhase -ceq 'Ordinary' -and $result.NativeProjectedPhase -ceq 'Ordinary')
+    $result.SelectionParityProven=($result.RawSelectionParityProven -and $result.HistoryFilteredSelectionProven)
     $result.Status='Pop3PreflightCompleted';$result.Reason='LiveHistoryAndReadOnlyRoutesValidated'
 }elseif($status -cin @('RawSelectionMatched','NoRawCandidates')){
     $result.Status='Blocked';$result.Reason='LiveHistoryOrRouteAdmissionNotProven'
 }
-$result
+return $result
+}
 
+Invoke-Fast6e1aAttempts -MaxAttempts $MaxAttempts -DelaySeconds $RetryDelaySeconds -Operation { Invoke-Fast6e1aAttempt }

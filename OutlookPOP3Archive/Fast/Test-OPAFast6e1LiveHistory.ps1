@@ -220,7 +220,7 @@ finally{
         if(-not $unchanged){$status='Inconclusive';$reason='HistoryChangedOrUnavailable'}
     }
 }
-$result=[pscustomobject]@{Schema='OPA.Fast1.History.1';Status=$status;Reason=$reason;SnapshotUnchanged=$unchanged;CheckpointCount=$checkpoints.Count;SourceIndexCount=$ownIndex;ExclusionCount=$excluded.Count;HeldCount=$held.Count;DeferredCount=$deferred.Count;ThreatCount=$threat.Count;UnknownEntries=$unknown;FullProofValidated=$false;WriterPermit=$false;MoveInvocations=0;ProductionReady=$false}
+$result=[pscustomobject]@{OriginalSafeHistoryRead=($null -ne $before);Schema='OPA.Fast1.History.1';Status=$status;Reason=$reason;SnapshotUnchanged=$unchanged;CheckpointCount=$checkpoints.Count;SourceIndexCount=$ownIndex;ExclusionCount=$excluded.Count;HeldCount=$held.Count;DeferredCount=$deferred.Count;ThreatCount=$threat.Count;UnknownEntries=$unknown;FullProofValidated=$false;WriterPermit=$false;MoveInvocations=0;ProductionReady=$false}
 
 if($CompareCandidates){
     $result | Add-Member NoteProperty RetryEligibleLedgerIds $projectedRetryCount

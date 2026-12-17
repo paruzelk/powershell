@@ -1,5 +1,25 @@
 # PROJECT-CONTEXT — текущая точка продолжения
 
+## FAST6e1a — 17.12.2026. Устойчивость предварительной проверки при изменении PST
+
+Родитель [64bbb0dc](https://github.com/paruzelk/powershell/commit/64bbb0dc17c9f55bfbb39d63a0721a474918668c), [CI FAST6e1](https://github.com/paruzelk/powershell/actions/runs/48799792626) пройден, по 742 синтетические проверки на x64 и Win32. Артефакты 16528698297 и 16530390500. Предыдущий этап FAST6e1 принят только для чтения. По отчёту оператора после отказа идентификации источника и двух SafeSnapshotChanged (3593/3612 и 3657/3661 строк, по 2179 кандидатов) получен Pop3PreflightCompleted. В 8 папках по 3685 строк, 2179 кандидатов, 2178 после истории. Воспроизведены 54/54 контрольные точки, индекс 23781, исключений 23783, Held 1, Deferred 444, неклассифицированных записей 0. Из 500 распределённых писем Q2 378 PreclaimMatched, Q3 122 FolderMissing в существующем архиве. Перемещений и записей журнала 0. Причина предыдущих изменений строк по тем отчётам не установлена.
+
+FAST6e1a сохраняет вход Invoke-OPAFast6e1Preflight.ps1. Сравнивает в памяти принадлежность всех EntryID папкам в порядке Safe, MAPI, Safe. Исходный Safe не меняется. Копия сканера проверяется на совпадение тела с эталоном за исключением возврата уже собранного множества идентификаторов. Разрешён только рост вне выборки с сохранением всех прежних строк в тех же папках на каждом шаге, стабильной структурой, точным совпадением кандидатов Safe и прежними допусками сравнения MAPI. Это наблюдение трёх снимков, причина появления строк и неизменность содержимого писем не устанавливаются. SafeStable остаётся False при росте. Для строгого режима есть -RequireStableRows. Ограниченные повторы только для Inconclusive/SafeSnapshotChanged до чтения истории. Общая дата отсечения, новая проверка контекста и блокировок в каждой попытке, ожидание после освобождения ресурсов. По умолчанию 3 попытки с паузой 5 с, предел 5. Предварительный результат не даёт права записи. AllAllocatedRowsReady относится только к распределённым письмам. Исходный структурный статус сохранён отдельно от результата проверки истории. SafeRetrySelectorReplayed остаётся False.
+
+На момент коммита новый CI ещё не завершён. Ожидается 742 + 38 = 780 синтетических проверок и 6 Pester на архитектуру, PSScriptAnalyzer с уровнем Error. Проверить фактический результат [Fast Actions](https://github.com/paruzelk/powershell/actions/workflows/outlookpop3archive-fast.yml), SHA и журналы. Реальный FAST6e1a ещё не запускался. После зелёного CI на выделенном локальном тестовом POP3 без параллельного Safe, обычный профиль Outlook, PowerShell 5.1 STA из распакованного пакета, $source указывает на согласованный тестовый PST.
+
+```powershell
+$profileName = [Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application').Session.CurrentProfileName
+$helper = (Resolve-Path .\OPAFast6d1Reader.exe).Path
+$hash = ((Get-Content .\SHA256SUMS.txt | Where-Object { $_ -match '  OPAFast6d1Reader\.exe$' }) -split ' ')[0]
+$r = .\Invoke-OPAFast6e1Preflight.ps1 -SourcePst $source -ProfileName $profileName -HelperPath $helper -HelperSha256 $hash -ConfirmTestDiscovery -OlderThanMonths 2 -BatchSize 500 -TimeoutSeconds 120 -MaxAttempts 3 -RetryDelaySeconds 5
+$r | Format-List *
+$r.Attempts | Format-List *
+$r.DestinationStates | Format-List *
+```
+
+Не сбрасывать PST и историю. Следующий этап FAST6e2 требует постоянной защиты от прежнего Safe, повторной проверки группы непосредственно перед записью и устойчивого перехода журналов. Никаких изменений RDS или GPO.
+
 ## FAST6e1 — 11.12.2026: real POP3 live-history admission and exact read-only preclaim
 
 Parent 1e255a51d16568852a51a0972f85bb467e6dfb62; [FAST6e CI 48795801950](https://github.com/paruzelk/powershell/actions/runs/48795801950) PASS 711/arch,1422 total,33 new checks. Operator local FAST6e read-only NoEligibleMessages,1483 remaining rows,3 exceptional,0 candidates/retries,18127.96ms; RecoverOnly RecoveryCompleted/NoPendingClaim,backup SHA verified,SharedOwnerPresent=True,0 Move,4425.14ms. Accepted isolated migration, no repeat. Pilot total2087 previously moved; old Safe still ignores marker.
