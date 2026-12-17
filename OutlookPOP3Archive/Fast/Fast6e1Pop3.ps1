@@ -159,7 +159,7 @@ function Get-Fast6e1DestinationBinding($Namespace,[string]$SourceStoreId,[string
         Release-Fast6c1Com $root;Release-Fast6c1Com $dest
     }
 }
-function Get-Fast6e1PreclaimSummary($Namespace,[string]$SourcePst,[string]$ProfileName,$SourceContext,[object[]]$Folders,$Allocation,[hashtable]$ProofMap,[datetime]$Cutoff,[int]$TimeoutSeconds){
+function Get-Fast6e1PreclaimSummary($Namespace,[string]$SourcePst,[string]$ProfileName,$SourceContext,[object[]]$Folders,$Allocation,[hashtable]$ProofMap,[datetime]$Cutoff,[int]$TimeoutSeconds,[hashtable]$Meter){
     Assert-Fast6e1SourceContext $Namespace $SourcePst $ProfileName $SourceContext
     $binary=$null;$rows=[Collections.Generic.List[object]]::new();$folderMap=@{};$witnessCache=@{}
     foreach($f in $Folders){$folderMap[$f.Id]=$f}
@@ -187,7 +187,9 @@ function Get-Fast6e1PreclaimSummary($Namespace,[string]$SourcePst,[string]$Profi
                             $nonce=[guid]::NewGuid().ToString('N')
                             $request=New-Fast6e1GroupRequest $g $ctx $binding $Cutoff $nonce
                             if($null -eq $binary){$binary=Open-Fast6d3Binary 'OPAFast6e1Observer.exe'}
-                            $reply=Invoke-Fast5bNative $binary.Path '--observe' $request.Request $TimeoutSeconds
+                            if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter NativePreclaimMs;$Meter.ObserverCalls++}
+                            try{$reply=Invoke-Fast5bNative $binary.Path '--observe' $request.Request $TimeoutSeconds}
+                            finally{if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter DestinationValidationMs}}
                             if($reply.ExitCode -ne 0){throw 'Fast6e1NativeObservationBlocked'}
                             $body=ConvertFrom-Fast5bLifecycle $reply.Output
                             $obs=ConvertFrom-Fast5Observation $body.Output $nonce @($request.Intent.Items)

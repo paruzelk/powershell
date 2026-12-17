@@ -1,4 +1,4 @@
-name: OutlookPOP3Archive FAST6e2 POP3 guarded pilot Windows
+name: OutlookPOP3Archive FAST6e2a read-only diagnostics Windows
 on:
   push:
     branches: [feature/outlookpop3archive-2.6.5-fast]
@@ -12,10 +12,10 @@ permissions:
   contents: read
 env:
   # Update this single build label for every new Fast build; do not append the commit SHA to artifact names.
-  OPA_FAST_BUILD: FAST6e2
+  OPA_FAST_BUILD: FAST6e2a
 jobs:
   fast1:
-    name: FAST6e2 ${{ matrix.arch }} build and synthetic checks
+    name: FAST6e2a ${{ matrix.arch }} build and synthetic checks
     runs-on: windows-2022
     timeout-minutes: 20
     strategy:
@@ -100,7 +100,7 @@ jobs:
           & ./OutlookPOP3Archive/Fast/Test-OPAFast6e1Synthetic.ps1 -Observer (Resolve-Path '_fastbuild/Release/OPAFast6e1Observer.exe').Path
           & ./OutlookPOP3Archive/Fast/Test-OPAFast6e1aSynthetic.ps1
           & ./OutlookPOP3Archive/Fast/Test-OPAFast6e2Synthetic.ps1 -Writer (Resolve-Path '_fastbuild/Release/OPAFast6e2Writer.exe').Path
-      - name: Check FAST6e1a and FAST6e2 scripts, retry and recovery
+      - name: Check FAST6e1a, FAST6e2 and FAST6e2a diagnostics
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
@@ -118,34 +118,43 @@ jobs:
             $errorsFound=@(Invoke-ScriptAnalyzer -Path $file.FullName -Severity Error)
             if($errorsFound.Count){$errorsFound | Format-List;throw "PSScriptAnalyzer failed on $($file.Name)"}
           }
-          Write-Host 'FAST6e1a and FAST6e2 PSScriptAnalyzer PASS (Error severity)'
+          $errorsFound=@(Invoke-ScriptAnalyzer -Path "$dir/Fast1ProofReplay.ps1" -Severity Error)
+          if($errorsFound.Count){$errorsFound | Format-List;throw 'PSScriptAnalyzer failed on replay'}
+          Write-Host 'FAST6e1a, FAST6e2 and FAST6e2a PSScriptAnalyzer PASS (Error severity)'
           $suite=Invoke-Pester -Path "$dir/Fast6e1a.Tests.ps1" -PassThru
           if($suite.Result -ne 'Passed' -or $suite.PassedCount -ne 6 -or $suite.FailedCount -ne 0){throw 'FAST6e1a Pester failed'}
           Write-Host "FAST6e1a Pester PASS $($suite.PassedCount)"
           $suite=Invoke-Pester -Path "$dir/Fast6e2.Tests.ps1" -PassThru
           if($suite.Result -ne 'Passed' -or $suite.PassedCount -ne 5 -or $suite.FailedCount -ne 0){throw 'FAST6e2 Pester failed'}
           Write-Host "FAST6e2 Pester PASS $($suite.PassedCount)"
-      - name: Stage test pilot artifact and hashes
+          $suite=Invoke-Pester -Path "$dir/Fast6e2a.Tests.ps1" -PassThru
+          if($suite.Result -ne 'Passed' -or $suite.PassedCount -ne 7 -or $suite.FailedCount -ne 0){throw 'FAST6e2a Pester failed'}
+          Write-Host "FAST6e2a Pester PASS $($suite.PassedCount)"
+      - name: Stage and check read-only diagnostics artifact and hashes
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
           New-Item -ItemType Directory -Path _fastartifact | Out-Null
-          Copy-Item _fastbuild/Release/OPAFast1Probe.exe,_fastbuild/Release/OPAFast2cPilot.exe,_fastbuild/Release/OPAFast3aObserver.exe,_fastbuild/Release/OPAFast3bWriter.exe,_fastbuild/Release/OPAFast4Writer.exe,_fastbuild/Release/OPAFast4Observer.exe,_fastbuild/Release/OPAFast5Writer.exe,_fastbuild/Release/OPAFast5Observer.exe,_fastbuild/Release/OPAFast5bWriter.exe,_fastbuild/Release/OPAFast5bObserver.exe,_fastbuild/Release/OPAFast5cObserver.exe,_fastbuild/Release/OPAFast5dHost.exe,_fastbuild/Release/OPAFast6d1Reader.exe,_fastbuild/Release/OPAFast6d2Writer.exe,_fastbuild/Release/OPAFast6d2Observer.exe,_fastbuild/Release/OPAFast6d4Host.exe,_fastbuild/Release/OPAFast6e1Observer.exe _fastartifact/
-          Copy-Item OutlookPOP3Archive/Fast/Invoke-OPAFastDiscovery.ps1,OutlookPOP3Archive/Fast/Test-OPAFastHistory.ps1,OutlookPOP3Archive/Fast/Fast1Parity.ps1,OutlookPOP3Archive/Fast/Fast1HistoryProjection.ps1,OutlookPOP3Archive/Fast/Fast1SafeHistoryPolicy.ps1,OutlookPOP3Archive/Fast/Fast1CandidateComparison.ps1,OutlookPOP3Archive/Fast/Fast1OriginalProofReaders.ps1,OutlookPOP3Archive/Fast/Fast1ProofReplay.ps1,OutlookPOP3Archive/Fast/Fast2aSynthetic.ps1,OutlookPOP3Archive/Fast/Test-OPAFast2aSynthetic.ps1,OutlookPOP3Archive/Fast/Fast2bPair.ps1,OutlookPOP3Archive/Fast/Fast2cCommon.ps1,OutlookPOP3Archive/Fast/Prepare-OPAFast2cPilot.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast2cPilot.ps1,OutlookPOP3Archive/Fast/Fast3aRecovery.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast3aRecovery.ps1,OutlookPOP3Archive/Fast/Fast3bLedger.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast3bContinuation.ps1,OutlookPOP3Archive/Fast/Fast4Policy.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast4Continuation.ps1,OutlookPOP3Archive/Fast/Fast5Policy.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5Continuation.ps1,OutlookPOP3Archive/Fast/Fast5bPerformance.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5bContinuation.ps1,OutlookPOP3Archive/Fast/Fast5cDiagnostics.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5cDiagnostics.ps1,OutlookPOP3Archive/Fast/Fast5dHost.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5dDiagnostics.ps1,OutlookPOP3Archive/Fast/Fast5eVisibility.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5eVisibility.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5fVisibility.ps1,OutlookPOP3Archive/Fast/Fast5gPlanning.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5gPlanning.ps1,OutlookPOP3Archive/Fast/Fast5hReceipt.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5hReceipt.ps1,OutlookPOP3Archive/Fast/Fast5iAudit.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast5iAudit.ps1,OutlookPOP3Archive/Fast/Fast6aIntegration.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast6aPreflight.ps1,OutlookPOP3Archive/Fast/Fast6bSafeGuard.ps1,OutlookPOP3Archive/Fast/Fast6bOwnership.ps1,OutlookPOP3Archive/Fast/Test-OPAFast6bSynthetic.ps1,OutlookPOP3Archive/Fast/Fast6cRouting.ps1,OutlookPOP3Archive/Fast/Fast6cParity.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast6cDiscovery.ps1,OutlookPOP3Archive/Fast/Test-OPAFast6cSynthetic.ps1,OutlookPOP3Archive/Fast/Fast6c1HistoryRouting.ps1,OutlookPOP3Archive/Fast/Fast6c1Parity.ps1,OutlookPOP3Archive/Fast/Test-OPAFast6c1History.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast6c1Discovery.ps1,OutlookPOP3Archive/Fast/Test-OPAFast6c1Synthetic.ps1,OutlookPOP3Archive/Fast/Fast6c2Preparation.ps1,OutlookPOP3Archive/Fast/Test-OPAFast6c2Synthetic.ps1,OutlookPOP3Archive/Fast/Fast6dController.ps1,OutlookPOP3Archive/Fast/Test-OPAFast6dSynthetic.ps1,OutlookPOP3Archive/Fast/Fast6d1Metadata.ps1,OutlookPOP3Archive/Fast/Fast6d1Parity.ps1,OutlookPOP3Archive/Fast/Test-OPAFast6d1History.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast6d1Discovery.ps1,OutlookPOP3Archive/Fast/Test-OPAFast6d1Synthetic.ps1,OutlookPOP3Archive/Fast/Fast6d2Transport.ps1,OutlookPOP3Archive/Fast/Test-OPAFast6d2Synthetic.ps1,OutlookPOP3Archive/Fast/Fast6d3Journal.ps1,OutlookPOP3Archive/Fast/Fast6d3Live.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast6d3Pilot.ps1,OutlookPOP3Archive/Fast/Prepare-OPAFast6d3Pilot.ps1,OutlookPOP3Archive/Fast/Test-OPAFast6d3Synthetic.ps1,OutlookPOP3Archive/Fast/Fast6d4Performance.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast6d4Pilot.ps1,OutlookPOP3Archive/Fast/Test-OPAFast6d4Synthetic.ps1,OutlookPOP3Archive/Fast/Fast6eSafeGuard.ps1,OutlookPOP3Archive/Fast/Fast6eShared.ps1,OutlookPOP3Archive/Fast/Fast6eJournal.ps1,OutlookPOP3Archive/Fast/Fast6eHistoryRouting.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast6ePilot.ps1,OutlookPOP3Archive/Fast/Test-OPAFast6eHistory.ps1,OutlookPOP3Archive/Fast/Fast6eParity.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast6eDiscovery.ps1,OutlookPOP3Archive/Fast/Test-OPAFast6eSynthetic.ps1,OutlookPOP3Archive/Fast/Fast6e1Transport.ps1,OutlookPOP3Archive/Fast/Fast6e1Pop3.ps1,OutlookPOP3Archive/Fast/Test-OPAFast6e1LiveHistory.ps1,OutlookPOP3Archive/Fast/Fast6e1Parity.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast6e1Preflight.ps1,OutlookPOP3Archive/Fast/Test-OPAFast6e1Synthetic.ps1 _fastartifact/
-          Copy-Item OutlookPOP3Archive/Fast/*6e1a*.ps1 _fastartifact/
-          Copy-Item _fastbuild/Release/OPAFast6e2Writer.exe,OutlookPOP3Archive/Fast/*6e2*.ps1,OutlookPOP3Archive/docs/FAST6e2-PILOT.md _fastartifact/
-          New-Item -ItemType Directory -Path _fastartifact/SafeIntegrated | Out-Null
-          Copy-Item _fastguarded-ARCH4Batch.ps1 _fastartifact/SafeIntegrated/ARCH4Batch.ps1
+          Copy-Item _fastbuild/Release/OPAFast6d1Reader.exe,_fastbuild/Release/OPAFast6e1Observer.exe _fastartifact/
+          Get-ChildItem OutlookPOP3Archive/Fast -Filter 'Fast*.ps1' -File | Where-Object { $_.Name -notlike '*.Tests.ps1' -and $_.Name -ne 'Fast6e2Controller.ps1' } | Copy-Item -Destination _fastartifact/
+          Copy-Item OutlookPOP3Archive/Fast/Test-OPAFast6e1LiveHistory.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast6e2aDiagnostics.ps1,OutlookPOP3Archive/docs/FAST6e2a-DIAGNOSTICS.md _fastartifact/
           New-Item -ItemType Directory -Path _fastartifact/SafeReference | Out-Null
           foreach($file in @('SystemFolders.ps1','ArchivePlanner.ps1','ArchiveSelector.ps1','ArchiveGrouping.ps1')){Copy-Item (Join-Path 'OutlookPOP3Archive/Core/Archive' $file) _fastartifact/SafeReference/}
-          Copy-Item OutlookPOP3Archive/docs/FAST1-READONLY.md,OutlookPOP3Archive/docs/FAST2a-SYNTHETIC.md,OutlookPOP3Archive/docs/FAST2b-READONLY.md,OutlookPOP3Archive/docs/FAST2c-PILOT.md,OutlookPOP3Archive/docs/FAST3a-RECOVERY.md,OutlookPOP3Archive/docs/FAST3b-CONTINUATION.md,OutlookPOP3Archive/docs/FAST4-SKIP-DEFER.md,OutlookPOP3Archive/docs/FAST5-PERFORMANCE.md,OutlookPOP3Archive/docs/FAST5b-PERFORMANCE.md,OutlookPOP3Archive/docs/FAST5c-DIAGNOSTICS.md,OutlookPOP3Archive/docs/FAST5d-HOST.md _fastartifact/
           Get-ChildItem _mapistub -File -Filter 'LICENSE*' | Copy-Item -Destination _fastartifact/
           if($env:OPA_FAST_BUILD -cnotmatch '^FAST[A-Za-z0-9-]+$'){throw 'Invalid Fast build label'}
-          $info=[ordered]@{Schema='OPA.Fast1.Build.1';Build=$env:OPA_FAST_BUILD;SourceCommit=$env:GITHUB_SHA;ArtifactArchitecture='${{ matrix.artifact_arch }}';SafeBaseline='f2236661ac7d08698e5cefe0c15b3a7cbddeeb46';MAPIStubCommit='6be25b93855b947b4799b22323e8d50162d07560';NativeBits=${{ matrix.bits }};WriterPermit=$false;ExplicitTestWriterIncluded=$true;ProductionReady=$false;LiveOutlookTested=$false}
+          $info=[ordered]@{Schema='OPA.Fast1.Build.1';Build=$env:OPA_FAST_BUILD;SourceCommit=$env:GITHUB_SHA;ArtifactArchitecture='${{ matrix.artifact_arch }}';SafeBaseline='f2236661ac7d08698e5cefe0c15b3a7cbddeeb46';MAPIStubCommit='6be25b93855b947b4799b22323e8d50162d07560';NativeBits=${{ matrix.bits }};WriterPermit=$false;ExplicitTestWriterIncluded=$false;ProductionReady=$false;LiveOutlookTested=$false}
           [IO.File]::WriteAllText("$pwd\_fastartifact\BUILD-INFO.json",($info | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
           $artifactRoot=(Resolve-Path _fastartifact).Path
           $lines=@(Get-ChildItem _fastartifact -File -Recurse | Sort-Object FullName | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(),$_.FullName.Substring($artifactRoot.Length+1).Replace('\','/') })
           [IO.File]::WriteAllLines("$pwd\_fastartifact\SHA256SUMS.txt",[string[]]$lines,[Text.UTF8Encoding]::new($false))
+          $bins=@(Get-ChildItem _fastartifact -Recurse -File -Filter '*.exe' | Sort-Object Name)
+          if(($bins.Name -join ',') -cne 'OPAFast6d1Reader.exe,OPAFast6e1Observer.exe'){throw 'Unexpected diagnostics binary'}
+          $smoke=@(& ./_fastartifact/Invoke-OPAFast6e2aDiagnostics.ps1 -SourcePst 'invalid-relative.pst' -ProfileName 'Fixture' -ConfirmTestPst -Mode All)
+          if($smoke.Count -ne 3 -or ($smoke.Mode -join ',') -cne 'FastOnly,HistoryOnly,Integrated'){throw 'Unexpected mode sequence'}
+          foreach($r in $smoke){
+            if($r.Status -ne 'Blocked' -or $r.MoveInvocations -or $r.WriterLaunches -or $r.JournalWrites -or $r.NativeScans){throw 'Invalid input accepted'}
+          }
+          Write-Host 'FAST6e2a packaged diagnostics PASS'
       - uses: actions/upload-artifact@v4
         with:
           name: OutlookPOP3Archive-${{ env.OPA_FAST_BUILD }}-${{ matrix.artifact_arch }}

@@ -15,7 +15,7 @@ function Get-Fast1gEntryCategory {
 function Invoke-Fast1gReplay {
     param([string]$Directory,[string]$SourcePst,[string]$SourceStoreId,[string]$ProfileName,
           [hashtable]$Checkpoints,[hashtable]$Index,[hashtable]$Inventory,
-          [AllowEmptyCollection()][string[]]$StructuralExclusions)
+          [AllowEmptyCollection()][string[]]$StructuralExclusions,[hashtable]$Meter)
     . (Join-Path $PSScriptRoot 'Fast1SafeHistoryPolicy.ps1')
     . (Join-Path $PSScriptRoot 'Fast1OriginalProofReaders.ps1')
     $txs=@{};$states=@{};$stepRows=@{}
@@ -42,15 +42,18 @@ function Invoke-Fast1gReplay {
         if($Checkpoints[$id].SourcePst -ine $SourcePst){$foreign++;continue}
         try{
             $stage='Checkpoint'
+            if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter ProofReplayMs 'Checkpoint'}
             $path=Join-Path $Directory ($id+'.json')
             $cp=Read-Object (TextFile ($id+'.json'))
             if($cp.Status -cne 'Completed' -or [int]$cp.Limit -notin (1..500) -or [int]$cp.Planned -lt 0 -or [int]$cp.Planned -gt [int]$cp.Limit){throw 'ReplayCheckpointBounds'}
             $tx=[pscustomobject]@{TransactionId=$id;Path=$path;State=$cp}
             $txs[$id]=$tx
             $stage='StepJournal'
+            if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter ProofReplayMs 'StepJournal'}
             $steps=@(Read-OPAARCH4StepRecords -Path (Get-OPAStepJournalPath -Transaction $tx))
             $stepRows[$id]=$steps
             $stage='OperationEnvelope'
+            if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter ProofReplayMs 'OperationEnvelope'}
             $ops=@()
             if($Inventory.ContainsKey($id+'.arch4.operations.jsonl')){
                 $journal=Read-OPAOperationJournal -Path (Get-OPAARCH4OperationPath -Transaction $tx)
@@ -58,9 +61,11 @@ function Invoke-Fast1gReplay {
                 $ops=@($journal.Events)
             }
             $stage='OriginalReturnedState'
+            if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter ProofReplayMs 'OriginalReturnedState'}
             $state=Get-OPAARCH4ReturnedState -Transaction $tx -Steps $steps -Events $ops -SourceStoreId $SourceStoreId -AllowIndeterminateItem
             $states[$id]=$state
             $stage='OriginalCompletion'
+            if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter ProofReplayMs 'OriginalCompletion'}
             $heldRows=@(Get-OPAARCH8a3StateHeldRows -State $state)
             $unknownRows=@(Get-OPAARCH8c3UnknownRows -State $state)
             $commitRows=@($state.Rows | Where-Object {$_.SourceEntryId -notin @($heldRows | ForEach-Object {$_.SourceEntryId})})
@@ -76,12 +81,14 @@ function Invoke-Fast1gReplay {
                 $skipRows=@()
             }else{throw 'ReplayUnsupportedCompletion'}
             $stage='OriginalDeferredLedger'
+            if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter ProofReplayMs 'OriginalDeferredLedger'}
             $ledgerName='ARCH6-deferred-'+$id+'.jsonl'
             if($Inventory.ContainsKey($ledgerName)){
                 $ledger=Read-Object (TextFile $ledgerName)
                 if($skipRows.Count -eq 0 -or (ConvertTo-Json -InputObject $skipRows -Depth 8 -Compress) -cne (ConvertTo-Json -InputObject @($ledger.Rows) -Depth 8 -Compress)){throw 'ReplayDeferredMismatch'}
             }elseif($skipRows.Count -gt 0){throw 'ReplayDeferredMissing'}
             $stage='IndexReceipt'
+            if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter ProofReplayMs 'IndexReceipt'}
             foreach($row in $commitRows){
                 $sid=[string]$row.SourceEntryId
                 if(-not $Index.ContainsKey($sid)){throw 'ReplayIndexMissing'}
@@ -96,6 +103,7 @@ function Invoke-Fast1gReplay {
             if(-not $errors.ContainsKey($stage)){$errors[$stage]=0};$errors[$stage]++
         }
     }
+    if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter ProofReplayMs 'OriginalLedgerPolicy'}
     $policyChecked=$false;$policyMatch=$false;$retry=0;$retryIndexed=0;$retryRemaining=0
     if($failed -eq 0){
         try{

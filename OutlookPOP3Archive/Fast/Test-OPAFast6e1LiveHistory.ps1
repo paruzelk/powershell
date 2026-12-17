@@ -20,7 +20,9 @@ param(
     [object]$RouteNamespace,
     [hashtable]$NativeMetadata,
     [hashtable]$NativeKeyCounts,
-    [hashtable]$PlanSink
+    [hashtable]$PlanSink,
+    [hashtable]$Meter,
+    [switch]$HistoryOnly
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -33,7 +35,13 @@ function Assert-LocalPath([string]$Path) {
     }
     $full
 }
-function Snapshot([string]$Directory) { Get-Fast6e1HistorySnapshot $LiveLease $source $Directory }
+function Snapshot([string]$Directory) {
+    if($null -eq $Meter){return (Get-Fast6e1HistorySnapshot $LiveLease $source $Directory)}
+    $prior=$Meter.Phase
+    Set-OPAFast6e2aPhase $Meter HistorySnapshotMs
+    try{Get-Fast6e1HistorySnapshot $LiveLease $source $Directory}
+    finally{Set-OPAFast6e2aPhase $Meter $prior}
+}
 function Read-Object([string]$Text) {
     if(-not $Text.TrimStart().StartsWith('{')){throw 'ExpectedJsonObject'}
     try{$v=ConvertFrom-Json -InputObject $Text -ErrorAction Stop}catch{throw 'InvalidJson'}
@@ -89,12 +97,13 @@ $ownIndex=0;$unknown=0;$projection=$null;$projectedRetryCount=0;$cooldownCount=0
 $deferredRows=@{};$heldStarted=@{};$ownIndexIds=[Collections.Generic.List[string]]::new();$unknownMode=$false
 $inventoryCategories=@{};$replayResult=$null
 try{
-    if(-not $CompareCandidates -or -not $ReplayProofs -or $null -eq $RouteNamespace){throw 'Fast6c1RouteProofRequired'}
+    if(-not $ReplayProofs -or ($HistoryOnly -and ($CompareCandidates -or $null -ne $PlanSink)) -or (-not $HistoryOnly -and (-not $CompareCandidates -or $null -eq $RouteNamespace))){throw 'Fast6c1RouteProofRequired'}
     if($OriginalSourcePst -notmatch '^[A-Za-z]:\\' -or [IO.Path]::GetExtension($OriginalSourcePst) -ine '.pst' -or -not $SourceStoreId.Trim() -or -not $ProfileName.Trim()){throw 'ExplicitOfflineScopeRequired'}
     $source=[IO.Path]::GetFullPath($OriginalSourcePst)
     $dir=Assert-LocalPath $HistoryDirectory
     Assert-Fast6e1LiveLease $LiveLease $source $dir
     if($SourceContext.Store -cne $SourceStoreId){throw 'Fast6e1SourceChanged'}
+    if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter HistoryParsingMs}
     $before=Snapshot $dir
     if($ReplayProofs){. (Join-Path $PSScriptRoot 'Fast1ProofReplay.ps1')}
     $safePending=$before.ContainsKey('ARCH4.pending')
@@ -106,6 +115,7 @@ try{
         if((Field $p 'Schema') -cne '2.6.5-ARCH4.Pending.1' -or (Field $p 'TransactionId') -cnotmatch '^\d{8}-\d{6}-[a-f0-9]{8}$' -or (Field $p 'SourcePst') -ine $source -or (Field $p 'SourceStoreId') -ine $SourceStoreId -or (Field $p 'Profile') -ine $ProfileName -or -not $before.ContainsKey(([string](Field $p 'TransactionId')+'.json'))){throw 'UnknownOrForeignSafePending'}
         $status='NeedsSafeRecovery';$reason='SafePendingPresent'
     }else{
+        if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter DuplicateIndexLoadMs}
         if($before.ContainsKey('DuplicateIndex.json')){
             $base=Read-Object (TextFile 'DuplicateIndex.json')
             $schema=[string](Field $base 'SchemaVersion');if(-not $schema){$schema='1.0'}
@@ -113,6 +123,7 @@ try{
             foreach($row in @((Field $base 'Entries'))){if($null -ne $row){Add-IndexRow $row}}
         }
         if($before.ContainsKey('DuplicateIndex.jsonl')){foreach($row in @(Read-Lines 'DuplicateIndex.jsonl')){Add-IndexRow $row}}
+        if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter HistoryParsingMs}
         foreach($name in @($before.Keys)){
             if($name -like 'Fast*'){$unknownMode=$true}
             if($name -cmatch '^(\d{8}-\d{6}-[a-f0-9]{8})\.json$'){
@@ -162,6 +173,7 @@ try{
                 }
             }
         }
+        if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter IndexValidationMs}
         $dest=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
         foreach($id in $index.Keys){
             $row=$index[$id]
@@ -178,9 +190,13 @@ try{
         else{$status='ReadOnlyCompatible';$reason='EmptyKnownHistory'}
 
         if($ReplayProofs -and $status -cin @('ReadOnlyCompatible','NeedsProofReview') -and -not $unknownMode){
-            $replayResult=Invoke-Fast1gReplay -Directory $dir -SourcePst $source -SourceStoreId $SourceStoreId -ProfileName $ProfileName -Checkpoints $checkpoints -Index $index -Inventory $before -StructuralExclusions @($excluded)
+            if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter ProofReplayMs}
+            $replayResult=Invoke-Fast1gReplay -Directory $dir -SourcePst $source -SourceStoreId $SourceStoreId -ProfileName $ProfileName -Checkpoints $checkpoints -Index $index -Inventory $before -StructuralExclusions @($excluded) -Meter $Meter
         }
+        if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter OtherMs}
+        if($HistoryOnly -and $unknownMode){throw 'UnknownFastHistory'}
         if($CompareCandidates){
+            if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter HistoryProjectionMs}
             if($unknownMode){throw 'UnknownFastHistory'}
             if($status -cin @('ReadOnlyCompatible','NeedsProofReview')){
                 . (Join-Path $PSScriptRoot 'Fast1SafeHistoryPolicy.ps1')
@@ -221,6 +237,7 @@ finally{
         if(-not $unchanged){$status='Inconclusive';$reason='HistoryChangedOrUnavailable'}
     }
 }
+if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter OtherMs}
 $result=[pscustomobject]@{OriginalSafeHistoryRead=($null -ne $before);Schema='OPA.Fast1.History.1';Status=$status;Reason=$reason;SnapshotUnchanged=$unchanged;CheckpointCount=$checkpoints.Count;SourceIndexCount=$ownIndex;ExclusionCount=$excluded.Count;HeldCount=$held.Count;DeferredCount=$deferred.Count;ThreatCount=$threat.Count;UnknownEntries=$unknown;FullProofValidated=$false;WriterPermit=$false;MoveInvocations=0;ProductionReady=$false}
 
 if($CompareCandidates){
@@ -251,18 +268,22 @@ $result | Add-Member NoteProperty RoutePlanStatus 'Blocked'
 $result | Add-Member NoteProperty RoutePlanReason 'HistoryProofOrProjectionNotAccepted'
 $result | Add-Member NoteProperty SharedLeaseHeld ($null -ne $LiveLease -and -not $LiveLease.Closed)
 $result | Add-Member NoteProperty HistorySnapshotDigest $(if($unchanged){Get-Fast6e1SnapshotHash $before}else{''})
-if($unchanged -and $status -cin @('ReadOnlyCompatible','NeedsProofReview') -and $null -ne $projection -and $projection.ProjectedSetsMatch -and $replayMatched -and $unclassified -eq 0){
+if(-not $HistoryOnly -and $unchanged -and $status -cin @('ReadOnlyCompatible','NeedsProofReview') -and $null -ne $projection -and $projection.ProjectedSetsMatch -and $replayMatched -and $unclassified -eq 0){
     . {
         try{
+            if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter RoutePlanningMs}
             . (Join-Path $PSScriptRoot 'Fast6eHistoryRouting.ps1')
             $plan=New-Fast6eHistoryRoutePlan -SourcePst $source -Folders $RouteFolders -Candidates $NativeCandidates -ArchiveParts $RouteArchiveParts -Cutoff $RouteCutoff -BatchSize $BatchSize -ExcludedIds @($excluded) -RetryIds $retry.ToArray() -IndexIds $ownIndexIds.ToArray() -HeldIds @($held) -ThreatIds @($threat) -Projection $projection
+            if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter MetadataAllocationMs}
             . (Join-Path $PSScriptRoot 'Fast6d1Metadata.ps1')
             $volume=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($source))
             $allocation=New-Fast6d1MetadataAllocation -SourcePst $source -RoutePlan $plan -ArchiveParts $RouteArchiveParts -Metadata $NativeMetadata -KeyCounts $NativeKeyCounts -FreeBytes $volume.AvailableFreeSpace
             $result | Add-Member NoteProperty MetadataAllocation (Get-Fast6d1MetadataSummary $allocation)
+            if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter DestinationValidationMs}
             $authority=Get-Fast6e1ArchiveProofMap $index $source
-            $dest=@(Get-Fast6e1PreclaimSummary $RouteNamespace $source $ProfileName $SourceContext $RouteFolders $allocation.Allocation $authority $RouteCutoff $TimeoutSeconds)
+            $dest=@(Get-Fast6e1PreclaimSummary $RouteNamespace $source $ProfileName $SourceContext $RouteFolders $allocation.Allocation $authority $RouteCutoff $TimeoutSeconds $Meter)
             if(-not (Test-Fast6e1SnapshotEqual $before (Snapshot $dir))){$result.SnapshotUnchanged=$false;$result.RecordedProofReplayMatched=$false;$result.HistorySnapshotDigest='';throw 'Fast6e1HistoryChangedDuringObservation'}
+            if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter OtherMs}
             $result | Add-Member NoteProperty IndexedArchivePaths $authority.Count
             $result | Add-Member NoteProperty NativePreclaimGroups @($dest | Where-Object NativeObserved).Count
             $ready=0;foreach($g in $dest){$ready+=$g.ReadyObserved}
@@ -281,4 +302,5 @@ if($unchanged -and $status -cin @('ReadOnlyCompatible','NeedsProofReview') -and 
     }
 }
 
+if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter OtherMs}
 $result
