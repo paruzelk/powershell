@@ -4,6 +4,9 @@
 #undef main
 #include <map>
 #include <chrono>
+#ifdef OPA_FAST6E2_WRITER
+#include "Fast6e2Admission.h"
+#endif
 #if defined(OPA_FAST6E1_OBSERVER) && (!defined(OPA_FAST3A_OBSERVER) || defined(OPA_FAST3B_WRITER))
 #error FAST6e1 production-profile transport is read-only until integrated runtime admission
 #endif
@@ -27,7 +30,9 @@ struct Fast4Prior {PilotItem item;bool retry;};
 struct PilotRequest {Request pair;uint64_t lower,upper;ULONG limit;std::vector<PilotItem> items;std::vector<Fast4Prior> prior;bool sent=false;};
 PilotRequest parsePilot(std::istream& in,bool planned,bool filtered=false,bool withTail=false){
     if(in.peek()==0xef){if(in.get()!=0xef||in.get()!=0xbb||in.get()!=0xbf)throw Failure{"PilotProtocol",E_INVALIDARG};}
-#if defined(OPA_FAST6E1_OBSERVER)
+#if defined(OPA_FAST6E2_WRITER)
+    if(line(in,32)!="OPA-FAST6E2/1")throw Failure{"PilotProtocol",E_INVALIDARG};
+#elif defined(OPA_FAST6E1_OBSERVER)
     if(line(in,32)!="OPA-FAST6E1/1")throw Failure{"PilotProtocol",E_INVALIDARG};
 #elif defined(OPA_FAST6D2)
     if(line(in,32)!="OPA-FAST6D2/1")throw Failure{"PilotProtocol",E_INVALIDARG};
@@ -38,7 +43,7 @@ PilotRequest parsePilot(std::istream& in,bool planned,bool filtered=false,bool w
     for(size_t i=0;i<10;++i)base<<line(in,8192)<<"\n";
     std::istringstream pairInput(base.str());
     auto r=parse(pairInput,false,true);
-#ifdef OPA_FAST6E1_OBSERVER
+#if defined(OPA_FAST6E1_OBSERVER) || defined(OPA_FAST6E2_WRITER)
     if(r.profile.empty()||r.profile==L"OPA-FAST2C")throw Failure{"Fast6e1Profile",E_ACCESSDENIED};
 #else
     if(r.profile!=L"OPA-FAST2C")throw Failure{"PilotProfile",E_ACCESSDENIED};
@@ -527,12 +532,20 @@ std::string runPilot(const PilotRequest& p,const std::string& mode){
 // the one-shot native claim. Recovery opens/creates the same file exclusively:
 // a delayed orphan cannot claim it after recovery, and an active helper
 // prevents recovery. This is an operational fence, not an adversarial sandbox.
-HANDLE claimFast3b(const std::string& encoded){
+HANDLE claimFast3b(const std::string& encoded
+#ifdef OPA_FAST6E2_WRITER
+    ,bool checkOnly=false
+#endif
+){
     auto bytes=hex(encoded);if(bytes.empty()||bytes.size()%2||bytes.size()>4096)throw Failure{"GroupGuardPath",E_INVALIDARG};
     std::wstring path;path.reserve(bytes.size()/2);
     for(size_t i=0;i<bytes.size();i+=2){auto c=static_cast<wchar_t>(bytes[i]|(uint16_t(bytes[i+1])<<8));if(!c)throw Failure{"GroupGuardPath",E_INVALIDARG};path.push_back(c);}
     const std::wstring suffix=L".started";
     if(path.size()<12||path[1]!=L':'||path[2]!=L'\\'||path.substr(path.size()-suffix.size())!=suffix)throw Failure{"GroupGuardPath",E_INVALIDARG};
+#ifdef OPA_FAST6E2_WRITER
+    fast6e2Admission(path);
+    if(checkOnly)return nullptr;
+#endif
     auto h=CreateFileW(path.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_WRITE_THROUGH,nullptr);
     if(h==INVALID_HANDLE_VALUE)throw Failure{"GroupGuardClaim",HRESULT_FROM_WIN32(GetLastError())};
     const char marker[]="OPA-FAST3B-STARTED\n";DWORD written=0;
@@ -547,7 +560,14 @@ int main(int argc,char** argv){
 #ifdef OPA_FAST3B_WRITER
         if(argc<2||argc>3)throw Failure{"Arguments",E_INVALIDARG};
         std::string mode=argv[1];
+#ifdef OPA_FAST6E2_WRITER
+        const bool validateAdmission=(mode=="--validate-admission");
+        if(validateAdmission)mode="--move";
+#endif
         if((mode=="--move"||mode=="--test-guard")!=(argc==3))throw Failure{"Arguments",E_INVALIDARG};
+#ifdef OPA_FAST6E2_WRITER
+        if(mode=="--test-guard")throw Failure{"Arguments",E_ACCESSDENIED};
+#endif
         if(mode=="--test-guard"){Handle guard{claimFast3b(argv[2])};std::cout<<"OPA-FAST3B GuardClaimed\n";return 0;}
 #else
         if(argc!=2)throw Failure{"Arguments",E_INVALIDARG};
@@ -600,7 +620,18 @@ int main(int argc,char** argv){
 #ifdef OPA_FAST5B
         auto parseStart=Fast5Clock::now();
         const bool withTail=mode=="--plan-tail"||mode=="--validate-tail";
+#ifdef OPA_FAST6E2_WRITER
+        char ch;
+        while(std::cin.get(ch)){
+            if(fast6e2Wire.size()>=10*1024*1024)throw Failure{"Fast6e2WireLimit",E_INVALIDARG};
+            fast6e2Wire.push_back(ch);
+        }
+        if(fast6e2Wire.compare(0,3,"\xEF\xBB\xBF")==0)fast6e2Wire.erase(0,3);
+        std::istringstream request(fast6e2Wire);
+        auto p=parsePilot(request,true,false);nonce=p.pair.nonce;
+#else
         auto p=parsePilot(std::cin,mode=="--move"||mode=="--observe"||mode=="--validate-move",mode=="--plan-filtered"||withTail,withTail);nonce=p.pair.nonce;
+#endif
         const auto parseUs=fast5Us(parseStart);
         if(mode=="--validate-tail"){std::cout<<"OPA-FAST2C/1 "<<nonce<<" TailValid "<<p.items.size()<<" Prior "<<p.prior.size()<<"\n";return 0;}
 #else
@@ -610,7 +641,9 @@ int main(int argc,char** argv){
         if(mode=="--validate-filtered"){std::cout<<"OPA-FAST2C/1 "<<nonce<<" Prior "<<p.prior.size()<<"\n";return 0;}
 #endif
         if(mode=="--validate-plan"||mode=="--validate-move"){
-#if defined(OPA_FAST6E1_OBSERVER)
+#if defined(OPA_FAST6E2_WRITER)
+            std::cout<<"OPA-FAST6E2/1 "<<nonce<<" Valid "<<(p.sent?"S":"R")<<" "<<p.items.size()<<"\n";
+#elif defined(OPA_FAST6E1_OBSERVER)
             std::cout<<"OPA-FAST6E1/1 "<<nonce<<" Valid "<<(p.sent?"S":"R")<<" "<<p.items.size()<<"\n";
 #elif defined(OPA_FAST6D2)
             std::cout<<"OPA-FAST6D2/1 "<<nonce<<" Valid "<<(p.sent?"S":"R")<<" "<<p.items.size()<<"\n";
@@ -623,6 +656,12 @@ int main(int argc,char** argv){
         if(mode=="--move"){
 #ifdef OPA_FAST5B
             auto guardStart=Fast5Clock::now();
+#endif
+#ifdef OPA_FAST6E2_WRITER
+            if(validateAdmission){
+                claimFast3b(argv[2],true);
+                std::cout<<"OPA-FAST6E2/1 "<<nonce<<" AdmissionChecked\n";return 0;
+            }
 #endif
             Handle guard{claimFast3b(argv[2])};
 #ifdef OPA_FAST5B

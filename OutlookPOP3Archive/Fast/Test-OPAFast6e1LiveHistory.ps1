@@ -19,7 +19,8 @@ param(
     [datetime]$RouteCutoff,
     [object]$RouteNamespace,
     [hashtable]$NativeMetadata,
-    [hashtable]$NativeKeyCounts
+    [hashtable]$NativeKeyCounts,
+    [hashtable]$PlanSink
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -270,6 +271,11 @@ if($unchanged -and $status -cin @('ReadOnlyCompatible','NeedsProofReview') -and 
             $result | Add-Member NoteProperty RouteSummary $summary
             $result | Add-Member NoteProperty DestinationStates $dest
             $result | Add-Member NoteProperty AttachedFolderObservedGroups @($dest | Where-Object NativeObserved).Count
+            if($null -ne $PlanSink -and $projection.NativeProjectedPhase -ceq 'Ordinary' -and $projection.SafeProjectedPhase -ceq 'Ordinary'){
+                $PlanSink.Allocation=$allocation.Allocation
+                $PlanSink.Proof=$authority
+                $PlanSink.Index=$index
+            }
             $result.RouteHistoryFiltered=$true;$result.RoutePlanStatus='PlannedReadOnly';$result.RoutePlanReason='RecordedProofAndSelectionPhaseMatched'
         }catch{$result.RoutePlanReason='RouteObservationFailed';if($_.Exception.Message -cmatch '^[A-Za-z][A-Za-z0-9]{0,63}$'){$result.RoutePlanReason=$_.Exception.Message}}
     }

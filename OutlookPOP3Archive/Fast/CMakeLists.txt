@@ -127,3 +127,11 @@ target_compile_features(OPAFast6e1Observer PRIVATE cxx_std_17)
 target_compile_definitions(OPAFast6e1Observer PRIVATE UNICODE _UNICODE OPA_FAST4 OPA_FAST5 OPA_FAST5B OPA_FAST6D2 OPA_FAST6E1_OBSERVER OPA_FAST3A_OBSERVER)
 target_compile_options(OPAFast6e1Observer PRIVATE /utf-8 /EHsc)
 target_link_libraries(OPAFast6e1Observer PRIVATE advapi32)
+
+# FAST6e2: separate ordinary-profile pilot. Existing observer remains read-only.
+add_executable(OPAFast6e2Writer Native/Fast2cPilot.cpp)
+target_include_directories(OPAFast6e2Writer PRIVATE "${MAPI_STUB_ROOT}/include")
+target_compile_features(OPAFast6e2Writer PRIVATE cxx_std_17)
+target_compile_definitions(OPAFast6e2Writer PRIVATE UNICODE _UNICODE OPA_FAST4 OPA_FAST5 OPA_FAST5B OPA_FAST6D2 OPA_FAST6E2_WRITER OPA_FAST3B_WRITER)
+target_compile_options(OPAFast6e2Writer PRIVATE /utf-8 /EHsc)
+target_link_libraries(OPAFast6e2Writer PRIVATE advapi32 bcrypt)

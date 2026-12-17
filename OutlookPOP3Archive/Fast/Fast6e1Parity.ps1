@@ -69,7 +69,7 @@ function Get-Fast1ParityRequest {param($Snapshot)
     foreach($f in $Snapshot.Snapshot.Folders){[void]$lines.Add($f.Id);[void]$lines.Add($(if($f.Sent){'S'}else{'R'}))}
     return ($lines -join [string][char]10)+[char]10
 }
-function Compare-Fast1Parity {param($Snapshot,[string]$Output,[string]$Nonce,[datetime]$Cutoff,[int]$BatchSize,[string]$HistoryDirectory,[string]$SourcePst,[string]$ProfileName,$LiveLease,$SourceContext,[int]$TimeoutSeconds,[switch]$PlanRoutes,[switch]$RequireStableRows)
+function Compare-Fast1Parity {param($Snapshot,[string]$Output,[string]$Nonce,[datetime]$Cutoff,[int]$BatchSize,[string]$HistoryDirectory,[string]$SourcePst,[string]$ProfileName,$LiveLease,$SourceContext,[int]$TimeoutSeconds,[switch]$PlanRoutes,[switch]$RequireStableRows,[hashtable]$PlanSink)
     . (Join-Path $PSScriptRoot 'Fast6d1Metadata.ps1')
     $metadata=@{};$keyCounts=@{}
     if($Output.Length -gt 33555000){throw 'ParityLimit'}
@@ -125,7 +125,7 @@ function Compare-Fast1Parity {param($Snapshot,[string]$Output,[string]$Nonce,[da
     if($PlanRoutes -and $HistoryDirectory -and $match){
         . (Join-Path $PSScriptRoot 'Fast6cRouting.ps1')
         $inventory=@(Get-Fast6cArchiveInventory $SourcePst)
-        $history=& (Join-Path $PSScriptRoot 'Test-OPAFast6e1LiveHistory.ps1') -HistoryDirectory $HistoryDirectory -OriginalSourcePst $SourcePst -SourceStoreId ([string]$Snapshot.Store.StoreID) -ProfileName $ProfileName -ExistingArchiveParts $inventory.Count -LiveLease $LiveLease -SourceContext $SourceContext -TimeoutSeconds $TimeoutSeconds -CompareCandidates -ReplayProofs -SafeCandidates $first.Candidates -NativeCandidates $native.ToArray() -BatchSize $BatchSize -RouteFolders $first.Folders -RouteArchiveParts $inventory -RouteCutoff $Cutoff -RouteNamespace $Snapshot.Namespace -NativeMetadata $metadata -NativeKeyCounts $keyCounts
+        $history=& (Join-Path $PSScriptRoot 'Test-OPAFast6e1LiveHistory.ps1') -HistoryDirectory $HistoryDirectory -OriginalSourcePst $SourcePst -SourceStoreId ([string]$Snapshot.Store.StoreID) -ProfileName $ProfileName -ExistingArchiveParts $inventory.Count -LiveLease $LiveLease -SourceContext $SourceContext -TimeoutSeconds $TimeoutSeconds -CompareCandidates -ReplayProofs -SafeCandidates $first.Candidates -NativeCandidates $native.ToArray() -BatchSize $BatchSize -RouteFolders $first.Folders -RouteArchiveParts $inventory -RouteCutoff $Cutoff -RouteNamespace $Snapshot.Namespace -NativeMetadata $metadata -NativeKeyCounts $keyCounts -PlanSink $PlanSink
         if($history.RouteHistoryFiltered){$result | Add-Member NoteProperty RouteSummary $history.RouteSummary}
     }
     $result | Add-Member NoteProperty HistoryResult $history

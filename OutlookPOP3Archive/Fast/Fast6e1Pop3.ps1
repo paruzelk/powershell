@@ -4,7 +4,7 @@
 # Read-only integration: acquire the original three Safe leases, but neither
 # create missing lease files nor change the original transaction directory.
 function Get-Fast6e1LeaseNames { @('ARCH7d.supervisor.lease','ARCH7d.worker.lease','ARCH4.lease') }
-function Open-Fast6e1LiveLease([string]$SourcePst){
+function Open-Fast6e1LiveLease([string]$SourcePst,[switch]$Enrolled){
     $source=Get-Fast2cLocalPath $SourcePst
     if([IO.Path]::GetExtension($source) -ine '.pst'){throw 'Fast6e1SourcePst'}
     $dir=Get-Fast2cLocalPath (Join-Path ([IO.Path]::GetDirectoryName($source)) 'OutlookPOP3Archive-Transactions') $true
@@ -14,7 +14,8 @@ function Open-Fast6e1LiveLease([string]$SourcePst){
             $path=Join-Path $dir $name
             if(-not (Test-Path -LiteralPath $path -PathType Leaf)){throw 'Fast6e1LeaseMissing'}
             $path=Get-Fast2cLocalPath $path
-            $streams.Add([IO.FileStream]::new($path,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None))
+            $access=if($Enrolled -and $name -ceq 'ARCH4.lease'){[IO.FileAccess]::Read}else{[IO.FileAccess]::ReadWrite}
+            $streams.Add([IO.FileStream]::new($path,[IO.FileMode]::Open,$access,[IO.FileShare]::None))
         }
         [pscustomobject]@{Source=$source;Directory=$dir;Streams=$streams.ToArray();Closed=$false}
     }catch{foreach($stream in $streams){$stream.Dispose()};throw}
@@ -29,7 +30,8 @@ function Assert-Fast6e1LiveLease($Lease,[string]$SourcePst,[string]$Directory){
     $names=@(Get-Fast6e1LeaseNames)
     for($i=0;$i -lt $names.Count;$i++){
         $s=$Lease.Streams[$i]
-        if($s -isnot [IO.FileStream] -or -not $s.CanRead -or -not $s.CanWrite -or $s.Name -ine (Join-Path $Directory $names[$i])){throw 'Fast6e1SharedLeaseRequired'}
+        $ownedRead=($i -eq 2 -and $null -ne $Lease.PSObject.Properties['Fast6e2Directory'] -and $Lease.Fast6e2Directory -ceq (Join-Path $Directory 'FastHistory') -and ([IO.File]::GetAttributes($s.Name) -band [IO.FileAttributes]::ReadOnly))
+        if($s -isnot [IO.FileStream] -or -not $s.CanRead -or (-not $s.CanWrite -and -not $ownedRead) -or $s.Name -ine (Join-Path $Directory $names[$i])){throw 'Fast6e1SharedLeaseRequired'}
     }
 }
 function Get-Fast6e1HistorySnapshot($Lease,[string]$SourcePst,[string]$Directory){
@@ -37,6 +39,8 @@ function Get-Fast6e1HistorySnapshot($Lease,[string]$SourcePst,[string]$Directory
     $result=@{};$leaseNames=@(Get-Fast6e1LeaseNames)
     foreach($f in @(Get-ChildItem -LiteralPath $Directory -Force -ErrorAction Stop)){
         if($f.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'RedirectedHistoryEntry'}
+        # The enrolled Fast ledger is independently replayed before selection.
+        if($f.PSIsContainer -and $f.Name -ceq 'FastHistory' -and $null -ne $Lease.PSObject.Properties['Fast6e2Directory'] -and $Lease.Fast6e2Directory -ieq $f.FullName){continue}
         if($f.Name -in $leaseNames){
             if($f.PSIsContainer){throw 'Fast6e1LeaseScope'}
             $result[$f.Name]='HeldLease';continue
