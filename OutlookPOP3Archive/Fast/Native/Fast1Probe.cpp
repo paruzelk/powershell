@@ -16,6 +16,10 @@
 #include <cstdio>
 #include <sstream>
 #include <set>
+#include <chrono>
+#ifdef OPA_FAST6D1
+#include <wincrypt.h>
+#endif
 struct Failure { const char* stage; HRESULT hr; };
 void check(HRESULT hr,const char* stage) { if(hr!=S_OK) throw Failure{stage,hr}; }
 template<class T> struct Release { void operator()(T* p) const {if(p)p->Release();} };
@@ -503,9 +507,22 @@ void testPairKeys(){
     if(!wrongType)throw Failure{"PairSelfTest",E_FAIL};
 }
 
-ULONG discover(const Request& r,std::ostringstream* parity=nullptr,std::ostringstream* pair=nullptr){
-    Handle outlook{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,r.pid)};verifyProcess(outlook.h,r);
-    SystemMapi api;Init init(api);
+// FAST6e2b1 uses the same session, identity checks and table reader as --parity.
+// Times are non-overlapping intervals on a monotonic clock, in microseconds.
+using ScanClock=std::chrono::steady_clock;
+using ScanPoint=ScanClock::time_point;
+static uint64_t scanUs(ScanPoint from,ScanPoint to){
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(to-from).count());
+}
+struct ScanTimes {
+    uint64_t logon=0,identity=0,openStore=0,hierarchy=0,folderOpen=0,scan=0;
+    uint64_t folderRelease=0,storeRelease=0,sessionRelease=0;
+    ULONG rows=0;
+    ScanPoint last{};
+    void mark(uint64_t& field){auto now=ScanClock::now();field+=scanUs(last,now);last=now;}
+};
+ULONG discoverSession(SystemMapi& api,const Handle& outlook,const Request& r,
+                      std::ostringstream* parity,std::ostringstream* pair,ScanTimes* timing){
     LPMAPISESSION raw=nullptr;
     // Match the named-profile flags of Microsoft's MrMAPI. Explicitly request a
     // separate nonmessaging session for the already observed existing profile.
@@ -513,7 +530,9 @@ ULONG discover(const Request& r,std::ostringstream* parity=nullptr,std::ostrings
     auto profile=r.profile;
     constexpr ULONG flags=MAPI_EXTENDED|MAPI_NO_MAIL|MAPI_UNICODE|MAPI_NEW_SESSION;
     static_assert((flags & (MAPI_LOGON_UI|MAPI_ALLOW_OTHERS|MAPI_FORCE_DOWNLOAD|MAPI_TIMEOUT_SHORT))==0,"Nonmessaging independent logon");
+    if(timing)timing->last=ScanClock::now();
     auto hr=api.logon(0,profile.data(),nullptr,flags,&raw);
+    if(timing)timing->mark(timing->logon);
     Ptr<IMAPISession> session(raw);check(hr,"IndependentLogon");if(!session)throw Failure{"Session",E_FAIL};
     LPMAPITABLE rt=nullptr;hr=session->GetMsgStoresTable(0,&rt);Ptr<IMAPITable> table(rt);check(hr,"StoresTable");if(!table)throw Failure{"StoresTable",E_FAIL};
     SizedSPropTagArray(1,cols)={1,{PR_ENTRYID}};
@@ -529,8 +548,10 @@ ULONG discover(const Request& r,std::ostringstream* parity=nullptr,std::ostrings
     if(matches!=1)throw Failure{"StoreNotUnique",E_FAIL};
     verifyProfile(api,session.get(),r.profile);
     verifyProcess(outlook.h,r);
+    if(timing)timing->mark(timing->identity);
     LPMDB sm=nullptr;hr=session->OpenMsgStore(0,static_cast<ULONG>(matched.size()),reinterpret_cast<LPENTRYID>(matched.data()),nullptr,MDB_NO_DIALOG|MDB_NO_MAIL,&sm);
     Ptr<IMsgStore> store(sm);check(hr,"OpenStore");if(!store)throw Failure{"OpenStore",E_FAIL};
+    if(timing)timing->mark(timing->openStore);
     if(pair){pairReport(api,session.get(),store.get(),r,*pair);verifyProcess(outlook.h,r);return 0;}
     // Match provider's IPM subtree against the root OOM discovered.
     SizedSPropTagArray(1,rootTag)={1,{PR_IPM_SUBTREE_ENTRYID}};ULONG count=0;Props rootProp(api);
@@ -550,6 +571,7 @@ ULONG discover(const Request& r,std::ostringstream* parity=nullptr,std::ostrings
         for(ULONG i=0;i<rows.p->cRows;++i){auto& row=rows.p->aRow[i];if(row.cValues!=1||!row.lpProps||row.lpProps[0].ulPropTag!=PR_ENTRYID||!row.lpProps[0].Value.bin.cb||!row.lpProps[0].Value.bin.lpb)throw Failure{"FolderRow",E_FAIL};}
         folders+=rows.p->cRows;
     }
+    if(timing)timing->mark(timing->hierarchy);
     if(parity){
         const FolderId rootId(root.lpb,root.lpb+root.cb);
         const auto rootIdentity=inspectParityFolder(api,session.get(),store.get(),folder,rootId,r.store,{},true);
@@ -564,18 +586,51 @@ ULONG discover(const Request& r,std::ostringstream* parity=nullptr,std::ostrings
                 return inspectParityFolder(api,session.get(),store.get(),static_cast<IMAPIFolder*>(parent.get()),parentId,r.store,rootIdentity.key);
             });
             claimParityFolder(identity.key,used);
+            if(timing)timing->mark(timing->folderOpen);
             readParityFolder(api,requestedFolder,req.sent,i,*parity,total);
+            if(timing){
+                timing->mark(timing->scan);
+                opened.reset();
+                timing->mark(timing->folderRelease);
+            }
         }
+        if(timing)timing->rows=total;
         *parity<<"Z "<<total<<"\n";
     }
-    verifyProcess(outlook.h,r);return folders;
+    verifyProcess(outlook.h,r);
+    if(timing){
+        timing->last=ScanClock::now();
+        hierarchy.reset();owner.reset();
+        timing->mark(timing->folderRelease);
+        if(rootProp.p){api.freeBuffer(rootProp.p);rootProp.p=nullptr;}
+        store.reset();table.reset();
+        timing->mark(timing->storeRelease);
+        session.reset();
+        timing->mark(timing->sessionRelease);
+    }
+    return folders;
 }
+ULONG discover(const Request& r,std::ostringstream* parity=nullptr,std::ostringstream* pair=nullptr){
+    Handle outlook{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,r.pid)};verifyProcess(outlook.h,r);
+    SystemMapi api;Init init(api);
+    return discoverSession(api,outlook,r,parity,pair,nullptr);
+}
+#ifdef OPA_FAST6D1
+#include "Fast6e2b1Lifecycle.h"
+#endif
 int main(int argc,char** argv){
     std::string nonce;
     try{
         if(argc!=2)throw Failure{"Arguments",E_INVALIDARG};
         std::string command(argv[1]);
 #ifdef OPA_FAST6D1
+        if(command=="--selftest-lifecycle"){testLifecycle();return 0;}
+        if(command=="--lifecycle-one"||command=="--lifecycle-three"){
+            if(_setmode(_fileno(stdin),_O_BINARY)==-1)throw Failure{"InputMode",E_FAIL};
+            auto request=parse(std::cin,true,false);nonce=request.nonce;
+            runLifecycle(request,command=="--lifecycle-three"?3:1);
+            return 0;
+        }
         if(command=="--selftest-fast6d1"){testFast6d1Metadata();std::cout<<"OPA-FAST6D1 SelfTest 6\n";return 0;}
         if(command!="--parity"&&command!="--validate-parity-request")throw Failure{"Arguments",E_ACCESSDENIED};
 #endif

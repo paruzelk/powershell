@@ -1,4 +1,4 @@
-name: OutlookPOP3Archive FAST6e2b standalone Windows
+name: OutlookPOP3Archive FAST6e2b1 native lifecycle Windows
 on:
   push:
     branches: [feature/outlookpop3archive-2.6.5-fast]
@@ -12,10 +12,10 @@ permissions:
   contents: read
 env:
   # Update this single build label for every new Fast build; do not append the commit SHA to artifact names.
-  OPA_FAST_BUILD: FAST6e2b
+  OPA_FAST_BUILD: FAST6e2b1
 jobs:
   fast1:
-    name: FAST6e2b ${{ matrix.arch }} build and synthetic checks
+    name: FAST6e2b1 ${{ matrix.arch }} build and synthetic checks
     runs-on: windows-2022
     timeout-minutes: 20
     strategy:
@@ -100,7 +100,7 @@ jobs:
           & ./OutlookPOP3Archive/Fast/Test-OPAFast6e1Synthetic.ps1 -Observer (Resolve-Path '_fastbuild/Release/OPAFast6e1Observer.exe').Path
           & ./OutlookPOP3Archive/Fast/Test-OPAFast6e1aSynthetic.ps1
           & ./OutlookPOP3Archive/Fast/Test-OPAFast6e2Synthetic.ps1 -Writer (Resolve-Path '_fastbuild/Release/OPAFast6e2Writer.exe').Path
-      - name: Check FAST6e1a, FAST6e2, FAST6e2a and FAST6e2b
+      - name: Check FAST6e1a through FAST6e2b1
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
@@ -120,7 +120,7 @@ jobs:
           }
           $errorsFound=@(Invoke-ScriptAnalyzer -Path "$dir/Fast1ProofReplay.ps1" -Severity Error)
           if($errorsFound.Count){$errorsFound | Format-List;throw 'PSScriptAnalyzer failed on replay'}
-          Write-Host 'FAST6e1a, FAST6e2, FAST6e2a and FAST6e2b PSScriptAnalyzer PASS (Error severity)'
+          Write-Host 'FAST6e2b1 PSScriptAnalyzer PASS (Error severity)'
           $suite=Invoke-Pester -Path "$dir/Fast6e1a.Tests.ps1" -PassThru
           if($suite.Result -ne 'Passed' -or $suite.PassedCount -ne 6 -or $suite.FailedCount -ne 0){throw 'FAST6e1a Pester failed'}
           Write-Host "FAST6e1a Pester PASS $($suite.PassedCount)"
@@ -165,6 +165,7 @@ jobs:
           $env:OPA_FAST6E2B_PACKAGE=(Resolve-Path _fastartifact).Path
           & ./OutlookPOP3Archive/Fast/Build-OPAFast6e2bRuntime.ps1 -OutputDirectory $env:OPA_FAST6E2B_PACKAGE
           Copy-Item _fastbuild/Release/OPAFast6d1Reader.exe,OutlookPOP3Archive/Fast/Fast6e2bStandalone.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast6e2bStandalone.ps1,OutlookPOP3Archive/docs/FAST6e2b-STANDALONE.md _fastartifact/
+          Copy-Item OutlookPOP3Archive/Fast/Fast6e2b1Lifecycle.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast6e2b1Lifecycle.ps1,OutlookPOP3Archive/docs/FAST6e2b1-LIFECYCLE.md _fastartifact/
           foreach($scriptFile in @(Get-ChildItem _fastartifact -File -Filter '*.ps1')){
             $bytes=[IO.File]::ReadAllBytes($scriptFile.FullName)
             if([BitConverter]::ToString($bytes,0,3) -cne 'EF-BB-BF'){throw 'Missing script BOM'}
@@ -188,6 +189,12 @@ jobs:
             if($r.Status -ne 'Blocked' -or $r.Reason -ne 'PilotLocalPathRequired' -or $r.NativeScans -or $r.WriterPermit){throw 'Standalone input gate failed'}
           }
           Write-Host 'FAST6e2b packaged standalone PASS'
+          $suite=Invoke-Pester -Path './OutlookPOP3Archive/Fast/Fast6e2b1.Tests.ps1' -PassThru
+          if($suite.Result -ne 'Passed' -or $suite.PassedCount -ne 8 -or $suite.FailedCount -ne 0){throw 'FAST6e2b1 Pester failed'}
+          Write-Host "FAST6e2b1 Pester PASS $($suite.PassedCount)"
+          $r=& ./_fastartifact/Invoke-OPAFast6e2b1Lifecycle.ps1 -SourcePst 'invalid-relative.pst' -ProfileName Fixture -ConfirmTestPst
+          if($r.Status -ne 'Blocked' -or $r.Reason -ne 'PilotLocalPathRequired' -or $r.ProcessesStarted -or $r.WriterPermit){throw 'Lifecycle input gate failed'}
+          Write-Host 'FAST6e2b1 packaged lifecycle PASS'
       - uses: actions/upload-artifact@v4
         with:
           name: OutlookPOP3Archive-${{ env.OPA_FAST_BUILD }}-${{ matrix.artifact_arch }}
