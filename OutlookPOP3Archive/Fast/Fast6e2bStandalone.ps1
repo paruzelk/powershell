@@ -122,7 +122,7 @@ function Set-OPAFast6e2bPhase($Clock,[string]$Name){
 function Invoke-OPAFast6e2bPlan {
     param([string]$SourcePst,[string]$ProfileName,[bool]$TestConfirmed,
           [ValidateSet('Clean','Benchmark')][string]$Mode,[datetime]$Cutoff,
-          [ValidateRange(1,500)][int]$BatchSize,[ValidateRange(5,120)][int]$TimeoutSeconds)
+          [ValidateRange(1,500)][int]$BatchSize,[ValidateRange(5,300)][int]$TimeoutSeconds,$ReaderChannel=$null)
     $clock=@{Watch=[Diagnostics.Stopwatch]::StartNew();Phase='InputMs';Last=0.0;Times=[ordered]@{}}
     $session=$null;$reader=$null
     $r=[pscustomobject]@{
@@ -150,16 +150,22 @@ function Invoke-OPAFast6e2bPlan {
         $r.Folders=$folders.Count
         $session.Snapshot=[pscustomobject]@{Folders=$folders}
         Set-OPAFast6e2bPhase $clock ReaderSetupMs
-        $reader=Open-Fast6d3Binary 'OPAFast6d1Reader.exe'
+        if($null -eq $ReaderChannel){$reader=Open-Fast6d3Binary 'OPAFast6d1Reader.exe'}
+        elseif($Mode -cne 'Benchmark'){throw 'HostBenchmarkOnly'}
         $nonce=[guid]::NewGuid().ToString('N')
         $wire=(@('OPA-FAST1/3',$nonce,[string]$ctx.Pid,[string]$ctx.Start,$ctx.Store,$ctx.Root,$ctx.ProfileHex) -join [char]10)+[char]10
         $wire+=Get-Fast1ParityRequest $session
         Set-OPAFast6e2bPhase $clock NativeScanMs
         $r.NativeScans++
-        $native=Invoke-Fast5bNative $reader.Path '--parity' $wire $TimeoutSeconds
-        if($native.ExitCode -ne 0){throw 'ReaderFailed'}
+        if($null -eq $ReaderChannel){
+            $native=Invoke-Fast5bNative $reader.Path '--parity' $wire $TimeoutSeconds
+            if($native.ExitCode -ne 0){throw 'ReaderFailed'}
+        }else{
+            $native=Invoke-OPAFast6e2b2Scan $ReaderChannel $nonce $wire
+        }
         Set-OPAFast6e2bPhase $clock NativeDecodeMs
         $d=Read-OPAFast6e2bRows $native.Output $nonce $folders $Cutoff
+        if($null -ne $ReaderChannel -and $d.Bits -ne $ReaderChannel.Bits){throw 'HostArchitectureChanged'}
         $r.NativeBits=$d.Bits;$r.Rows=$d.Rows;$r.ExceptionalRows=$d.Exceptional;$r.OlderOrdinary=$d.Older.Count
         Set-OPAFast6e2bPhase $clock SelectionMs
         $s=Select-OPAFast6e2bBatch $d $BatchSize
@@ -172,6 +178,11 @@ function Invoke-OPAFast6e2bPlan {
         $allocation=New-Fast6d1MetadataAllocation -SourcePst $source -RoutePlan $plan -ArchiveParts @() -Metadata $s.Metadata -KeyCounts $d.KeyCounts -FreeBytes $disk.AvailableFreeSpace
         $summary=Get-Fast6d1MetadataSummary $allocation
         if($summary.MetadataSkipped -or $summary.Selected -ne $s.Candidates.Count -or $summary.Selected -ne ($summary.Allocated+$summary.CapacityDeferred)){throw 'StandaloneAllocationAccounting'}
+        if($null -ne $ReaderChannel){
+            Set-OPAFast6e2bPhase $clock PlanComparisonMs
+            $ReaderChannel.PlanHash=Get-OPAFast6e2b2PlanHash $s.Candidates $allocation.Allocation
+            $ReaderChannel.SnapshotHash=[string]$d.Hierarchy+'/'+$native.Digest
+        }
         Set-OPAFast6e2bPhase $clock RecheckMs
         Assert-Fast6e1SourceContext $session.Namespace $source $ProfileName $ctx
         if($Mode -eq 'Clean'){

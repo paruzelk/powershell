@@ -617,10 +617,17 @@ ULONG discover(const Request& r,std::ostringstream* parity=nullptr,std::ostrings
 }
 #ifdef OPA_FAST6D1
 #include "Fast6e2b1Lifecycle.h"
+#include "Fast6e2b2Host.h"
 #endif
 int main(int argc,char** argv){
     std::string nonce;
     try{
+#ifdef OPA_FAST6D1
+        if(argc==3&&(std::string(argv[1])=="--plan-host"||std::string(argv[1])=="--plan-fixture")){
+            fast6e2b2::run(argv[2],std::string(argv[1])=="--plan-fixture");
+            return 0;
+        }
+#endif
         if(argc!=2)throw Failure{"Arguments",E_INVALIDARG};
         std::string command(argv[1]);
 #ifdef OPA_FAST6D1

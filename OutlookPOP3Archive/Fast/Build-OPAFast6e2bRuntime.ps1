@@ -11,6 +11,7 @@ $include=[ordered]@{
     '../Core/Archive/ArchiveGrouping.ps1'=@('Get-OPAArchiveGroupParts','Get-OPAArchiveTargetPath','Get-OPAARCH8c6FolderNames')
     'Fast2cCommon.ps1'=@('Get-Fast2cLocalPath','Assert-Fast2cHex')
     'Fast5bPerformance.ps1'=@('Invoke-Fast5bNative')
+    'Fast5dHost.ps1'=@('Get-Fast5dRemainingMs','Wait-Fast5dTask','Read-Fast5dHeader','Close-Fast5dChannel')
     'Fast6c1HistoryRouting.ps1'=@('Release-Fast6c1Com')
     'Fast6cRouting.ps1'=@('Get-Fast6cRouteSegments','New-Fast6cRoutePlan')
     'Fast6c2Preparation.ps1'=@('New-Fast6c2AllocationPlan')
