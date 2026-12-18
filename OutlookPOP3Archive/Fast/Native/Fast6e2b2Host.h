@@ -26,6 +26,12 @@ unsigned serve(SystemMapi* api,const std::string& token,uint64_t initUs){
     std::set<std::string> used{token};
     std::string scope;
     unsigned count=0;
+    // Windows PowerShell's redirected StreamWriter may already have put
+    // one UTF-8 preamble on stdin. Only recognize it at stream offset zero.
+    if(std::cin.peek()==0xef){
+        if(std::cin.get()!=0xef||std::cin.get()!=0xbb||std::cin.get()!=0xbf)
+            throw Failure{"HostBOM",E_INVALIDARG};
+    }
     for(;;){
         auto header=line(std::cin,128);
         if(header==std::string(version)+" "+token+" Stop 0"){

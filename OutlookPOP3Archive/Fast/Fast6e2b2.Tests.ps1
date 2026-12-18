@@ -87,6 +87,16 @@ Describe 'FAST6e2b2 staged reader host' {
             {Invoke-OPAFast6e2b2Scan $pipe $n (New-OPAFastHostWire $n)} | Should -Throw '*HostRequestState*'
         }finally{Close-Fast5dChannel $pipe}
     }
+    It 'rejects a UTF-8 preamble in the middle of the session' {
+        $pipe=Open-OPAFast6e2b2Channel $exePath 10 -Fixture
+        try{
+            [void](Invoke-OPAFast6e2b2Scan $pipe $n (New-OPAFastHostWire $n))
+            $bytes=[byte[]]@(239,187,191,10)
+            $pipe.Process.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
+            $pipe.Process.StandardInput.BaseStream.Flush()
+            (Read-Fast5dHeader $pipe ([Diagnostics.Stopwatch]::StartNew())) | Should -Match 'Blocked Protocol'
+        }finally{Close-Fast5dChannel $pipe}
+    }
     It 'rejects a repeated nonce' {
         $pipe=Open-OPAFast6e2b2Channel $exePath 10 -Fixture
         try{

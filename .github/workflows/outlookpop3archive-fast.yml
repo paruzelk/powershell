@@ -197,7 +197,7 @@ jobs:
           if($r.Status -ne 'Blocked' -or $r.Reason -ne 'PilotLocalPathRequired' -or $r.ProcessesStarted -or $r.WriterPermit){throw 'Lifecycle input gate failed'}
           Write-Host 'FAST6e2b1 packaged lifecycle PASS'
           $suite=Invoke-Pester -Path './OutlookPOP3Archive/Fast/Fast6e2b2.Tests.ps1' -PassThru
-          if($suite.Result -ne 'Passed' -or $suite.PassedCount -ne 8 -or $suite.FailedCount -ne 0){throw 'FAST6e2b2 Pester failed'}
+          if($suite.Result -ne 'Passed' -or $suite.PassedCount -ne 9 -or $suite.FailedCount -ne 0){throw 'FAST6e2b2 Pester failed'}
           Write-Host "FAST6e2b2 Pester PASS $($suite.PassedCount)"
           $r=& ./_fastartifact/Invoke-OPAFast6e2b2Plans.ps1 -SourcePst 'invalid-relative.pst' -ProfileName Fixture -ConfirmTestPst
           if($r.Status -ne 'Blocked' -or $r.Reason -ne 'PilotLocalPathRequired' -or $r.ReaderProcesses -or $r.WriterPermit){throw 'Plan reader gate failed'}
