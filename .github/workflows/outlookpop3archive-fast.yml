@@ -1,4 +1,4 @@
-name: OutlookPOP3Archive FAST6e2a read-only diagnostics Windows
+name: OutlookPOP3Archive FAST6e2b standalone Windows
 on:
   push:
     branches: [feature/outlookpop3archive-2.6.5-fast]
@@ -12,10 +12,10 @@ permissions:
   contents: read
 env:
   # Update this single build label for every new Fast build; do not append the commit SHA to artifact names.
-  OPA_FAST_BUILD: FAST6e2a
+  OPA_FAST_BUILD: FAST6e2b
 jobs:
   fast1:
-    name: FAST6e2a ${{ matrix.arch }} build and synthetic checks
+    name: FAST6e2b ${{ matrix.arch }} build and synthetic checks
     runs-on: windows-2022
     timeout-minutes: 20
     strategy:
@@ -100,7 +100,7 @@ jobs:
           & ./OutlookPOP3Archive/Fast/Test-OPAFast6e1Synthetic.ps1 -Observer (Resolve-Path '_fastbuild/Release/OPAFast6e1Observer.exe').Path
           & ./OutlookPOP3Archive/Fast/Test-OPAFast6e1aSynthetic.ps1
           & ./OutlookPOP3Archive/Fast/Test-OPAFast6e2Synthetic.ps1 -Writer (Resolve-Path '_fastbuild/Release/OPAFast6e2Writer.exe').Path
-      - name: Check FAST6e1a, FAST6e2 and FAST6e2a diagnostics
+      - name: Check FAST6e1a, FAST6e2, FAST6e2a and FAST6e2b
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
@@ -120,7 +120,7 @@ jobs:
           }
           $errorsFound=@(Invoke-ScriptAnalyzer -Path "$dir/Fast1ProofReplay.ps1" -Severity Error)
           if($errorsFound.Count){$errorsFound | Format-List;throw 'PSScriptAnalyzer failed on replay'}
-          Write-Host 'FAST6e1a, FAST6e2 and FAST6e2a PSScriptAnalyzer PASS (Error severity)'
+          Write-Host 'FAST6e1a, FAST6e2, FAST6e2a and FAST6e2b PSScriptAnalyzer PASS (Error severity)'
           $suite=Invoke-Pester -Path "$dir/Fast6e1a.Tests.ps1" -PassThru
           if($suite.Result -ne 'Passed' -or $suite.PassedCount -ne 6 -or $suite.FailedCount -ne 0){throw 'FAST6e1a Pester failed'}
           Write-Host "FAST6e1a Pester PASS $($suite.PassedCount)"
@@ -134,27 +134,60 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
-          New-Item -ItemType Directory -Path _fastartifact | Out-Null
-          Copy-Item _fastbuild/Release/OPAFast6d1Reader.exe,_fastbuild/Release/OPAFast6e1Observer.exe _fastartifact/
-          Get-ChildItem OutlookPOP3Archive/Fast -Filter 'Fast*.ps1' -File | Where-Object { $_.Name -notlike '*.Tests.ps1' -and $_.Name -ne 'Fast6e2Controller.ps1' } | Copy-Item -Destination _fastartifact/
-          Copy-Item OutlookPOP3Archive/Fast/Test-OPAFast6e1LiveHistory.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast6e2aDiagnostics.ps1,OutlookPOP3Archive/docs/FAST6e2a-DIAGNOSTICS.md _fastartifact/
-          New-Item -ItemType Directory -Path _fastartifact/SafeReference | Out-Null
-          foreach($file in @('SystemFolders.ps1','ArchivePlanner.ps1','ArchiveSelector.ps1','ArchiveGrouping.ps1')){Copy-Item (Join-Path 'OutlookPOP3Archive/Core/Archive' $file) _fastartifact/SafeReference/}
-          Get-ChildItem _mapistub -File -Filter 'LICENSE*' | Copy-Item -Destination _fastartifact/
+          New-Item -ItemType Directory -Path _diagnosticSmoke | Out-Null
+          Copy-Item _fastbuild/Release/OPAFast6d1Reader.exe,_fastbuild/Release/OPAFast6e1Observer.exe _diagnosticSmoke/
+          Get-ChildItem OutlookPOP3Archive/Fast -Filter 'Fast*.ps1' -File | Where-Object { $_.Name -notlike '*.Tests.ps1' -and $_.Name -ne 'Fast6e2Controller.ps1' } | Copy-Item -Destination _diagnosticSmoke/
+          Copy-Item OutlookPOP3Archive/Fast/Test-OPAFast6e1LiveHistory.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast6e2aDiagnostics.ps1,OutlookPOP3Archive/docs/FAST6e2a-DIAGNOSTICS.md _diagnosticSmoke/
+          New-Item -ItemType Directory -Path _diagnosticSmoke/SafeReference | Out-Null
+          foreach($file in @('SystemFolders.ps1','ArchivePlanner.ps1','ArchiveSelector.ps1','ArchiveGrouping.ps1')){Copy-Item (Join-Path 'OutlookPOP3Archive/Core/Archive' $file) _diagnosticSmoke/SafeReference/}
+          Get-ChildItem _mapistub -File -Filter 'LICENSE*' | Copy-Item -Destination _diagnosticSmoke/
           if($env:OPA_FAST_BUILD -cnotmatch '^FAST[A-Za-z0-9-]+$'){throw 'Invalid Fast build label'}
           $info=[ordered]@{Schema='OPA.Fast1.Build.1';Build=$env:OPA_FAST_BUILD;SourceCommit=$env:GITHUB_SHA;ArtifactArchitecture='${{ matrix.artifact_arch }}';SafeBaseline='f2236661ac7d08698e5cefe0c15b3a7cbddeeb46';MAPIStubCommit='6be25b93855b947b4799b22323e8d50162d07560';NativeBits=${{ matrix.bits }};WriterPermit=$false;ExplicitTestWriterIncluded=$false;ProductionReady=$false;LiveOutlookTested=$false}
-          [IO.File]::WriteAllText("$pwd\_fastartifact\BUILD-INFO.json",($info | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
-          $artifactRoot=(Resolve-Path _fastartifact).Path
-          $lines=@(Get-ChildItem _fastartifact -File -Recurse | Sort-Object FullName | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(),$_.FullName.Substring($artifactRoot.Length+1).Replace('\','/') })
-          [IO.File]::WriteAllLines("$pwd\_fastartifact\SHA256SUMS.txt",[string[]]$lines,[Text.UTF8Encoding]::new($false))
-          $bins=@(Get-ChildItem _fastartifact -Recurse -File -Filter '*.exe' | Sort-Object Name)
+          [IO.File]::WriteAllText("$pwd\_diagnosticSmoke\BUILD-INFO.json",($info | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
+          $artifactRoot=(Resolve-Path _diagnosticSmoke).Path
+          $lines=@(Get-ChildItem _diagnosticSmoke -File -Recurse | Sort-Object FullName | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(),$_.FullName.Substring($artifactRoot.Length+1).Replace('\','/') })
+          [IO.File]::WriteAllLines("$pwd\_diagnosticSmoke\SHA256SUMS.txt",[string[]]$lines,[Text.UTF8Encoding]::new($false))
+          $bins=@(Get-ChildItem _diagnosticSmoke -Recurse -File -Filter '*.exe' | Sort-Object Name)
           if(($bins.Name -join ',') -cne 'OPAFast6d1Reader.exe,OPAFast6e1Observer.exe'){throw 'Unexpected diagnostics binary'}
-          $smoke=@(& ./_fastartifact/Invoke-OPAFast6e2aDiagnostics.ps1 -SourcePst 'invalid-relative.pst' -ProfileName 'Fixture' -ConfirmTestPst -Mode All)
+          $smoke=@(& ./_diagnosticSmoke/Invoke-OPAFast6e2aDiagnostics.ps1 -SourcePst 'invalid-relative.pst' -ProfileName 'Fixture' -ConfirmTestPst -Mode All)
           if($smoke.Count -ne 3 -or ($smoke.Mode -join ',') -cne 'FastOnly,HistoryOnly,Integrated'){throw 'Unexpected mode sequence'}
           foreach($r in $smoke){
             if($r.Status -ne 'Blocked' -or $r.MoveInvocations -or $r.WriterLaunches -or $r.JournalWrites -or $r.NativeScans){throw 'Invalid input accepted'}
           }
           Write-Host 'FAST6e2a packaged diagnostics PASS'
+      - name: Build standalone package and run Windows PowerShell tests on staged files
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          Import-Module Pester -MinimumVersion 5.0 -MaximumVersion 5.99.99
+          Import-Module PSScriptAnalyzer
+          [void](New-Item -ItemType Directory -Path _fastartifact)
+          $env:OPA_FAST6E2B_PACKAGE=(Resolve-Path _fastartifact).Path
+          & ./OutlookPOP3Archive/Fast/Build-OPAFast6e2bRuntime.ps1 -OutputDirectory $env:OPA_FAST6E2B_PACKAGE
+          Copy-Item _fastbuild/Release/OPAFast6d1Reader.exe,OutlookPOP3Archive/Fast/Fast6e2bStandalone.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast6e2bStandalone.ps1,OutlookPOP3Archive/docs/FAST6e2b-STANDALONE.md _fastartifact/
+          foreach($scriptFile in @(Get-ChildItem _fastartifact -File -Filter '*.ps1')){
+            $bytes=[IO.File]::ReadAllBytes($scriptFile.FullName)
+            if([BitConverter]::ToString($bytes,0,3) -cne 'EF-BB-BF'){throw 'Missing script BOM'}
+            $found=@(Invoke-ScriptAnalyzer -Path $scriptFile.FullName -Severity Error)
+            if($found.Count){$found | Format-List;throw 'Standalone PSScriptAnalyzer failed'}
+          }
+          Get-ChildItem _mapistub -File -Filter 'LICENSE*' | Copy-Item -Destination _fastartifact/
+          if($env:OPA_FAST_BUILD -cnotmatch '^FAST[A-Za-z0-9-]+$'){throw 'Invalid Fast build label'}
+          $info=[ordered]@{Schema='OPA.Fast1.Build.1';Build=$env:OPA_FAST_BUILD;SourceCommit=$env:GITHUB_SHA;ArtifactArchitecture='${{ matrix.artifact_arch }}';SafeBaseline='f2236661ac7d08698e5cefe0c15b3a7cbddeeb46';MAPIStubCommit='6be25b93855b947b4799b22323e8d50162d07560';NativeBits=${{ matrix.bits }};WriterPermit=$false;ExplicitTestWriterIncluded=$false;ProductionReady=$false;LiveOutlookTested=$false;Standalone=$true;SafeRuntimeIncluded=$false}
+          [IO.File]::WriteAllText("$pwd\_fastartifact\BUILD-INFO.json",($info | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
+          $artifactRoot=(Resolve-Path _fastartifact).Path
+          $lines=@(Get-ChildItem _fastartifact -File -Recurse | Sort-Object FullName | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(),$_.FullName.Substring($artifactRoot.Length+1).Replace('\','/') })
+          [IO.File]::WriteAllLines("$pwd\_fastartifact\SHA256SUMS.txt",[string[]]$lines,[Text.UTF8Encoding]::new($false))
+          $bins=@(Get-ChildItem _fastartifact -Recurse -File -Filter '*.exe')
+          if($bins.Count -ne 1 -or $bins[0].Name -cne 'OPAFast6d1Reader.exe'){throw 'Unexpected standalone binary'}
+          $suite=Invoke-Pester -Path './OutlookPOP3Archive/Fast/Fast6e2b.Tests.ps1' -PassThru
+          if($suite.Result -ne 'Passed' -or $suite.PassedCount -ne 11 -or $suite.FailedCount -ne 0){throw 'FAST6e2b Pester failed'}
+          Write-Host "FAST6e2b Pester PASS $($suite.PassedCount)"
+          foreach($mode in @('Clean','Benchmark')){
+            $r=& ./_fastartifact/Invoke-OPAFast6e2bStandalone.ps1 -SourcePst 'invalid-relative.pst' -ProfileName Fixture -ConfirmTestPst -Mode $mode
+            if($r.Status -ne 'Blocked' -or $r.Reason -ne 'PilotLocalPathRequired' -or $r.NativeScans -or $r.WriterPermit){throw 'Standalone input gate failed'}
+          }
+          Write-Host 'FAST6e2b packaged standalone PASS'
       - uses: actions/upload-artifact@v4
         with:
           name: OutlookPOP3Archive-${{ env.OPA_FAST_BUILD }}-${{ matrix.artifact_arch }}
