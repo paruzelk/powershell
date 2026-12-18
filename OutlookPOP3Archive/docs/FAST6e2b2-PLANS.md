@@ -13,7 +13,7 @@ $opts = @{
     ConfirmTestPst = $true
 }
 $r = .\Invoke-OPAFast6e2b2Plans.ps1 @opts -Verbose
-$r | Format-List -Property * -ExcludeProperty Samples,Groups
+$r | Select-Object -Property * -ExcludeProperty Samples,Groups | Format-List
 $r.Samples | Format-Table Pass,Rows,Eligible,Planned,NativeRequestMs,DecodeMs,SelectionMs,RoutingMs,AllocationMs,PlanMs -AutoSize
 $r.Groups | Format-Table Year,Quarter,Part,Items,DateModes
 ```
