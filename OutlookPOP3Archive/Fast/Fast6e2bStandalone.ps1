@@ -82,15 +82,31 @@ function Read-OPAFast6e2bRows([string]$Text,[string]$Nonce,[object[]]$Folders,[d
     [pscustomobject]@{Rows=$total;Bits=$bits;Hierarchy=$hierarchy;Exceptional=$exceptional;Older=$older;KeyCounts=$keys}
 }
 
-function Select-OPAFast6e2bBatch($Decoded,[ValidateRange(1,500)][int]$BatchSize){
+function Select-OPAFast6e2bBatch($Decoded,[ValidateRange(1,500)][int]$BatchSize,$History=$null){
     # Fixed-width local ticks plus uppercase hex EntryID give the existing
     # ArchiveDate,EntryID order. Only the first BatchSize keys are kept.
     $rank=[Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
     $byRank=@{};$missing=0;$duplicate=0;$unknown=0;$eligible=0
+    $moved=0;$conflict=0;$cooldown=0;$due=0
+    if($null -ne $History){
+        $index=$History.Index
+        if(-not $index.Compact -or $index.Invalid -or $null -ne $index.Pending){throw 'IndexNotReady'}
+    }
     foreach($m in $Decoded.Older){
         if(-not $m.SearchKey){$missing++;continue}
         if($Decoded.KeyCounts[$m.SearchKey] -ne 1){$duplicate++;continue}
         if($m.SizeBytes -le 0){$unknown++;continue}
+        # Apply history before the bounded rank so exclusions cannot starve a batch.
+        if($null -ne $History){
+            if($index.Ids.ContainsKey($m.EntryID)){
+                if($index.Ids[$m.EntryID] -ine $m.SearchKey){$conflict++;continue}
+                if(-not $index.Last.ContainsKey($m.EntryID)){$moved++;continue}
+                $retry=$index.Last[$m.EntryID]
+                if($retry.Disposition -cne 'NotMovedObserved' -or $retry.SearchKey -cne $m.SearchKey){$conflict++;continue}
+                if($History.AsOf -lt $retry.Time.AddMinutes(30)){$cooldown++;continue}
+                $due++
+            }elseif($index.Keys.ContainsKey($m.SearchKey)){$conflict++;continue}
+        }
         $eligible++
         $key=$m.ArchiveDate.Ticks.ToString('D19',[Globalization.CultureInfo]::InvariantCulture)+$m.EntryID
         if($rank.Count -eq $BatchSize){
@@ -109,8 +125,8 @@ function Select-OPAFast6e2bBatch($Decoded,[ValidateRange(1,500)][int]$BatchSize)
         $candidate
     })
     $skipped=$missing+$duplicate+$unknown
-    if($eligible+$skipped -ne $Decoded.Older.Count -or $batch.Count -ne [math]::Min($BatchSize,$eligible)){throw 'StandaloneSelectionAccounting'}
-    [pscustomobject]@{Candidates=$batch;Metadata=$metadata;Eligible=$eligible;Skipped=$skipped;Missing=$missing;Duplicate=$duplicate;Unknown=$unknown}
+    if($eligible+$skipped+$moved+$conflict+$cooldown -ne $Decoded.Older.Count -or $batch.Count -ne [math]::Min($BatchSize,$eligible)){throw 'StandaloneSelectionAccounting'}
+    [pscustomobject]@{Candidates=$batch;Metadata=$metadata;Eligible=$eligible;Skipped=$skipped;Missing=$missing;Duplicate=$duplicate;Unknown=$unknown;MovedExcluded=$moved;IdentityConflicts=$conflict;RetryCooldown=$cooldown;RetryDue=$due}
 }
 
 function Set-OPAFast6e2bPhase($Clock,[string]$Name){
@@ -122,7 +138,7 @@ function Set-OPAFast6e2bPhase($Clock,[string]$Name){
 function Invoke-OPAFast6e2bPlan {
     param([string]$SourcePst,[string]$ProfileName,[bool]$TestConfirmed,
           [ValidateSet('Clean','Benchmark')][string]$Mode,[datetime]$Cutoff,
-          [ValidateRange(1,500)][int]$BatchSize,[ValidateRange(5,300)][int]$TimeoutSeconds,$ReaderChannel=$null)
+          [ValidateRange(1,500)][int]$BatchSize,[ValidateRange(5,300)][int]$TimeoutSeconds,$ReaderChannel=$null,$History=$null)
     $clock=@{Watch=[Diagnostics.Stopwatch]::StartNew();Phase='InputMs';Last=0.0;Times=[ordered]@{}}
     $session=$null;$reader=$null
     $r=[pscustomobject]@{
@@ -141,6 +157,11 @@ function Invoke-OPAFast6e2bPlan {
         if($Mode -eq 'Clean'){Assert-OPAFast6e2bClean $source}
         Set-OPAFast6e2bPhase $clock OutlookConnectMs
         $ctx=Get-Fast6e2Context $source $ProfileName
+        if($null -ne $History){
+            if($Mode -ne 'Benchmark' -or $null -eq $ReaderChannel){throw 'IndexRequiresReader'}
+            Assert-OPAFast6e2cScope $History $ctx
+            $r.HistoryRead=$History.Enrolled
+        }
         $session=Open-OPAFast6e2aSession $ctx $ProfileName
         Assert-Fast6e1SourceContext $session.Namespace $source $ProfileName $ctx
         if($session.Store.StoreID -ine $ctx.Store -or $session.Store.FilePath -ine $source -or $session.Root.EntryID -ine $ctx.Root){throw 'SourceRootMismatch'}
@@ -168,7 +189,13 @@ function Invoke-OPAFast6e2bPlan {
         if($null -ne $ReaderChannel -and $d.Bits -ne $ReaderChannel.Bits){throw 'HostArchitectureChanged'}
         $r.NativeBits=$d.Bits;$r.Rows=$d.Rows;$r.ExceptionalRows=$d.Exceptional;$r.OlderOrdinary=$d.Older.Count
         Set-OPAFast6e2bPhase $clock SelectionMs
-        $s=Select-OPAFast6e2bBatch $d $BatchSize
+        $s=Select-OPAFast6e2bBatch $d $BatchSize $History
+        if($null -ne $History){
+            $r.HistoryFiltered=$true
+            foreach($field in @('MovedExcluded','IdentityConflicts','RetryCooldown','RetryDue')){
+                $r | Add-Member NoteProperty $field $s.$field
+            }
+        }
         $r.Eligible=$s.Eligible;$r.MissingSearchKey=$s.Missing;$r.DuplicateSourceKey=$s.Duplicate
         $r.UnknownSize=$s.Unknown;$r.MetadataSkipped=$s.Skipped
         Set-OPAFast6e2bPhase $clock RoutePlanningMs

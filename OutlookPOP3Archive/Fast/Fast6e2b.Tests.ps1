@@ -49,9 +49,13 @@ Describe 'FAST6e2b standalone package' {
     }
     It 'loads only reader and standalone scripts with no Safe entry points' {
         $names=@(Get-ChildItem -LiteralPath $package -Recurse -File -Filter '*.ps1' | Sort-Object Name)
-        ($names.Name -join ',') | Should -Be 'Fast6e2b1Lifecycle.ps1,Fast6e2b2Host.ps1,Fast6e2bRuntime.ps1,Fast6e2bStandalone.ps1,Invoke-OPAFast6e2b1Lifecycle.ps1,Invoke-OPAFast6e2b2Plans.ps1,Invoke-OPAFast6e2bStandalone.ps1'
+        ($names.Name -join ',') | Should -Be 'Fast6e2b1Lifecycle.ps1,Fast6e2b2Host.ps1,Fast6e2bRuntime.ps1,Fast6e2bStandalone.ps1,Fast6e2cIndex.ps1,Fast6e2cRuntime.ps1,Invoke-OPAFast6e2b1Lifecycle.ps1,Invoke-OPAFast6e2b2Plans.ps1,Invoke-OPAFast6e2bStandalone.ps1,Invoke-OPAFast6e2cIndex.ps1'
         foreach($item in $names){
-            [IO.File]::ReadAllText($item.FullName) | Should -Not -Match 'FastHistory\\|Get-Fast1SafeSnapshot|Get-OPAArchiveCandidates|Invoke-Fast1gReplay|Open-Fast6e1LiveLease|\.Move\(|\.GetTable\('
+            $code=[IO.File]::ReadAllText($item.FullName)
+            $code | Should -Not -Match 'Get-Fast1SafeSnapshot|Get-OPAArchiveCandidates|Invoke-Fast1gReplay|\.Move\(|\.GetTable\(|Write-Fast5Record|Enable-Fast6e2Fence|OPAFast6e2Writer'
+            if($item.Name -notmatch '6e2c'){
+                $code | Should -Not -Match 'FastHistory\\|Open-Fast6e1LiveLease'
+            }
         }
     }
     It 'plans two quarters through the packaged binary hash gate without creating files' {

@@ -112,7 +112,7 @@ function Get-OPAFast6e2b2PlanHash([object[]]$Candidates,$Allocation){
 
 function Invoke-OPAFast6e2b2Plans {
     param([string]$SourcePst,[string]$ProfileName,[bool]$TestConfirmed,[datetime]$Cutoff,
-          [ValidateRange(1,500)][int]$BatchSize,[ValidateRange(5,300)][int]$TimeoutSeconds,[switch]$Fixture)
+          [ValidateRange(1,500)][int]$BatchSize,[ValidateRange(5,300)][int]$TimeoutSeconds,[switch]$Fixture,$History=$null)
     $watch=[Diagnostics.Stopwatch]::StartNew()
     $r=[pscustomobject]@{
         Schema='OPA.Fast6e2b2.Plans.1';Status='Blocked';Reason='Input';Stage='Input';Fixture=[bool]$Fixture
@@ -133,7 +133,7 @@ function Invoke-OPAFast6e2b2Plans {
         [void](Get-Fast6e2Context $source $ProfileName)
         $r.Stage='ReaderStartup'
         $build=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'BUILD-INFO.json') -Raw | ConvertFrom-Json
-        if($build.Build -cne 'FAST6e2b2'){throw 'PlanHostBuild'}
+        if($build.Build -cnotin @('FAST6e2b2','FAST6e2c') -or ($null -ne $History -and $build.Build -cne 'FAST6e2c')){throw 'PlanHostBuild'}
         $reader=Open-Fast6d3Binary 'OPAFast6d1Reader.exe'
         $ch=Open-OPAFast6e2b2Channel $reader.Path $TimeoutSeconds -Fixture:$Fixture
         $r.ReaderProcesses=1;$r.StartupMs=$ch.StartupMs;$r.MapiInitializeMs=$ch.InitMs;$r.NativeBits=$ch.Bits
@@ -142,7 +142,7 @@ function Invoke-OPAFast6e2b2Plans {
         for($i=1;$i -le 5;$i++){
             Write-Verbose "FAST6e2b2 planning $i/5"
             $ch.SnapshotHash='';$ch.PlanHash=''
-            $p=Invoke-OPAFast6e2bPlan $source $ProfileName $true Benchmark $Cutoff $BatchSize $TimeoutSeconds $ch
+            $p=Invoke-OPAFast6e2bPlan $source $ProfileName $true Benchmark $Cutoff $BatchSize $TimeoutSeconds $ch $History
             $r.NativeScans=$ch.Count
             if($p.Status -cne 'BenchmarkCompleted'){$r.Stage=$p.Stage;throw $p.Reason}
             if($ch.Count -ne $i -or $p.NativeScans -ne 1 -or -not $ch.SnapshotHash -or -not $ch.PlanHash){throw 'PlanHostAccounting'}
@@ -159,6 +159,14 @@ function Invoke-OPAFast6e2b2Plans {
                 SelectionMs=$t.SelectionMs;RoutingMs=$t.RoutePlanningMs;AllocationMs=$t.MetadataAllocationMs
                 ComparisonMs=$t.PlanComparisonMs;PlanMs=$p.TotalMs;Timings=$t
             })
+            if($null -ne $History){
+                if(-not $p.HistoryFiltered){throw 'IndexNotApplied'}
+                $r.HistoryRead=$p.HistoryRead
+                $r.HistoryFiltered=$true
+                foreach($field in @('OlderOrdinary','MovedExcluded','IdentityConflicts','RetryCooldown','RetryDue')){
+                    $r.Samples[-1] | Add-Member NoteProperty $field $p.$field
+                }
+            }
             $r.PlansCompleted++;$r.PlansTotalMs+=$p.TotalMs
             $r.Groups=$p.Groups
             Write-Verbose ("Pass {0} planned {1} in {2} ms" -f $i,$p.Planned,$p.TotalMs)

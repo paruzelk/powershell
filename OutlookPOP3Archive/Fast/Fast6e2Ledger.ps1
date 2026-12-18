@@ -45,26 +45,24 @@ function Assert-Fast6e2Claim($Claim,$Owner,[string]$PreviousHash,[int]$Sequence)
     $hash=Get-Fast2cHash ([Text.Encoding]::ASCII.GetBytes((Get-Fast6e2Wire $r)))
     if($r.RequestSha256 -cne $Claim.RequestSha256 -or $hash -cne $Claim.WriterSha256){throw 'Fast6e2RequestHash'}
 }
-function Read-Fast6e2Ledger([string]$Directory,$Owner){
-    $dir=Get-Fast2cLocalPath $Directory $true
-    $previous=$Owner.Hash;$sequence=0;$moved=0;$notMoved=0;$pending=$null
-    $ids=@{};$keys=@{};$last=@{};$archives=@{};$known=@{'owner.json'=$true}
-    $files=@(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop)
-    foreach($file in $files){
-        if($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Fast6e2JournalEntry'}
+# The replay and incremental paths use the same on-disk evidence checks.
+# Compact mode keeps the key for each ID and retry details only for NotMoved.
+function New-Fast6e2LedgerState($Owner,[bool]$Compact){
+    [pscustomobject]@{
+        OwnerHash=$Owner.Hash;PreviousHash=$Owner.Hash;Sequence=0;Pending=$null
+        Ids=@{};Keys=@{};Last=@{};ArchiveIds=@{};Moved=0;NotMoved=0
+        Compact=$Compact;Invalid=$false
     }
-    $intents=@($files | Where-Object Name -cmatch '^G[0-9]{4}\.intent\.json$' | Sort-Object Name)
-    foreach($file in $intents){
-        if($null -ne $pending){throw 'Fast6d3ClaimAfterPending'}
-        $sequence++;$paths=Get-Fast6d3GroupPaths $dir $sequence
-        if($file.FullName -ine $paths.Intent){throw 'Fast6d3Sequence'}
-        foreach($path in @($paths.Intent,$paths.Return,$paths.Receipt,$paths.Guard)){$known[[IO.Path]::GetFileName($path)]=$true}
+}
+function Add-Fast6e2LedgerGroup($Ledger,$Owner,[string]$Directory){
+    if($Ledger.Invalid -or $Ledger.OwnerHash -cne $Owner.Hash){throw 'Fast6e2IndexScope'}
+    if($null -ne $Ledger.Pending){throw 'Fast6d3ClaimAfterPending'}
+    $sequence=$Ledger.Sequence+1
+    $paths=Get-Fast6d3GroupPaths $Directory $sequence
+    try{
         $claim=Read-Fast5Record $paths.Intent
-        Assert-Fast6e2Claim $claim.Record $Owner $previous $sequence
-        Assert-Fast6eRetryEvidence $claim.Record $ids $keys $last
-        foreach($item in $claim.Record.Items){
-            $ids[$item.EntryId]=$true;$keys[$item.SearchKey]=$true
-        }
+        Assert-Fast6e2Claim $claim.Record $Owner $Ledger.PreviousHash $sequence
+        Assert-Fast6eRetryEvidence $claim.Record $Ledger.Ids $Ledger.Keys $Ledger.Last
         $ret=$null
         if(Test-Path -LiteralPath $paths.Return){
             $ret=Read-Fast5Record $paths.Return
@@ -72,7 +70,16 @@ function Read-Fast6e2Ledger([string]$Directory,$Owner){
             [void](ConvertTo-Fast3aInteger $ret.Record.ProviderHResult 0 4294967295)
         }
         if(-not (Test-Path -LiteralPath $paths.Receipt)){
-            $pending=[pscustomobject]@{Claim=$claim;Paths=$paths;Return=$ret};continue
+            $Ledger.Pending=[pscustomobject]@{Claim=$claim;Paths=$paths;Return=$ret}
+            if(-not $Ledger.Compact){
+                # Preserve the pilot recovery view, including its unconfirmed claim.
+                foreach($item in $claim.Record.Items){
+                    $Ledger.Ids[$item.EntryId]=$true
+                    $Ledger.Keys[$item.SearchKey]=$true
+                }
+                $Ledger.Sequence=$sequence
+            }
+            return
         }
         if($null -eq $ret -and -not (Test-Path -LiteralPath $paths.Guard)){throw 'Fast6e2RecoveryGuardMissing'}
         $receipt=Read-Fast5Record $paths.Receipt
@@ -80,17 +87,56 @@ function Read-Fast6e2Ledger([string]$Directory,$Owner){
         if($receipt.Record.Schema -cne 'OPA.Fast6d3.Receipt.1' -or $receipt.Record.IntentHash -cne $claim.Hash -or $receipt.Record.ReturnHash -cne $expectedReturn -or $receipt.Record.ObservationSource -cne 'IndependentProcess' -or -not (Test-Path -LiteralPath $paths.Guard)){throw 'Fast6d3ReceiptScope'}
         Assert-Fast3aObservation $receipt.Record.Observation @($claim.Record.Items)
         if($receipt.Record.Observation.Unknown -ne 0){throw 'Fast6d3UnresolvedReceipt'}
-        foreach($row in $receipt.Record.Observation.Rows){if($row.Disposition -ceq 'MovedObserved'){
-            $k=$claim.Record.Context.DestinationStore+'|'+$row.ArchiveEntryId
-            if($archives.ContainsKey($k)){throw 'Fast6d3DuplicateArchiveIdentity'};$archives[$k]=$true
-        }}
-        Add-Fast6eReceiptState $last $claim $receipt
-        $moved+=$receipt.Record.Observation.MovedObserved;$notMoved+=$receipt.Record.Observation.NotMovedObserved
-        $previous=$receipt.Hash
+        # Finish validation of the entire group before publishing any rows.
+        $archiveKeys=[Collections.Generic.List[string]]::new()
+        foreach($row in $receipt.Record.Observation.Rows){
+            if($row.Disposition -ceq 'MovedObserved'){
+                $k=$claim.Record.Context.DestinationStore+'|'+$row.ArchiveEntryId
+                if($Ledger.ArchiveIds.ContainsKey($k)){throw 'Fast6d3DuplicateArchiveIdentity'}
+                $archiveKeys.Add($k)
+            }
+        }
+        $delta=@{}
+        Add-Fast6eReceiptState $delta $claim $receipt
+        foreach($id in $delta.Keys){
+            $entry=$delta[$id]
+            $Ledger.Keys[$entry.SearchKey]=$true
+            if($Ledger.Compact){
+                $Ledger.Ids[$id]=$entry.SearchKey
+                if($entry.Disposition -ceq 'MovedObserved'){
+                    $Ledger.Last.Remove($id)
+                    continue
+                }
+            }else{$Ledger.Ids[$id]=$true}
+            $Ledger.Last[$id]=$entry
+        }
+        foreach($k in $archiveKeys){$Ledger.ArchiveIds[$k]=$true}
+        $Ledger.Moved+=$receipt.Record.Observation.MovedObserved
+        $Ledger.NotMoved+=$receipt.Record.Observation.NotMovedObserved
+        $Ledger.PreviousHash=$receipt.Hash
+        $Ledger.Sequence=$sequence
+    }catch{
+        $Ledger.Invalid=$true
+        throw
     }
-
+}
+function Read-Fast6e2Ledger([string]$Directory,$Owner,[switch]$Compact){
+    $dir=Get-Fast2cLocalPath $Directory $true
+    $ledger=New-Fast6e2LedgerState $Owner ([bool]$Compact)
+    $known=@{'owner.json'=$true}
+    $files=@(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop)
+    foreach($file in $files){
+        if($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Fast6e2JournalEntry'}
+    }
+    $intents=@($files | Where-Object Name -cmatch '^G[0-9]{4}\.intent\.json$' | Sort-Object Name)
+    foreach($file in $intents){
+        $paths=Get-Fast6d3GroupPaths $dir ($ledger.Sequence+1)
+        if($file.FullName -ine $paths.Intent){throw 'Fast6d3Sequence'}
+        foreach($path in @($paths.Intent,$paths.Return,$paths.Receipt,$paths.Guard)){$known[[IO.Path]::GetFileName($path)]=$true}
+        Add-Fast6e2LedgerGroup $ledger $Owner $dir
+    }
     foreach($file in $files){
         if(-not $known.ContainsKey($file.Name)){throw 'Fast6e2UnexpectedEvidence'}
     }
-    [pscustomobject]@{Sequence=$sequence;PreviousHash=$previous;Pending=$pending;Ids=$ids;Keys=$keys;Last=$last;ArchiveIds=$archives;Moved=$moved;NotMoved=$notMoved}
+    return $ledger
 }

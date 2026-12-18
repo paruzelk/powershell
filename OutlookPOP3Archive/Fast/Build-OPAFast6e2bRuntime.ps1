@@ -22,17 +22,34 @@ $include=[ordered]@{
     'Fast6e2Live.ps1'=@('Release-OPAFast6e2Com','Get-Fast6e2Context')
     'Fast6e2aDiagnostics.ps1'=@('Open-OPAFast6e2aSession')
 }
-$scriptText=[Text.StringBuilder]::new()
-[void]$scriptText.AppendLine('#requires -Version 5.1')
-[void]$scriptText.AppendLine([IO.File]::ReadAllText((Join-Path $PSScriptRoot '../Core/Archive/SystemFolders.ps1')))
-foreach($file in $include.Keys){
-    $tokens=$null;$parseErrors=$null
-    $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $file),[ref]$tokens,[ref]$parseErrors)
-    if($parseErrors.Count){throw "Parse failed $file"}
-    foreach($wanted in $include[$file]){
-        $defs=@($ast.EndBlock.Statements | Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $wanted})
-        if($defs.Count -ne 1){throw "Expected one definition of $wanted"}
-        [void]$scriptText.AppendLine($defs[0].Extent.Text)
-    }
+# Keep all FastHistory support outside the original standalone runtime.
+$indexInclude=[ordered]@{
+    'Fast2cCommon.ps1'=@('Get-Fast2cHash')
+    'Fast3aRecovery.ps1'=@('ConvertTo-Fast3aInteger','Assert-Fast3aObservation')
+    'Fast5Policy.ps1'=@('Read-Fast5Record','New-Fast5Request')
+    'Fast6d3Journal.ps1'=@('Get-Fast6d3GroupPaths')
+    'Fast6eJournal.ps1'=@('ConvertTo-Fast6eStamp','Assert-Fast6eRetryEvidence','Add-Fast6eReceiptState')
+    'Fast6e1Pop3.ps1'=@('Get-Fast6e1LeaseNames','Open-Fast6e1LiveLease','Close-Fast6e1LiveLease','Assert-Fast6e1LiveLease')
+    'Fast6e1Transport.ps1'=@('Assert-Fast6e1Context','New-Fast6e1GroupRequest')
+    'Fast6e2Fence.ps1'=@('Assert-Fast6e2Owner','Assert-Fast6e2Fence','Get-Fast6e2EnrolledOwner')
+    'Fast6e2Ledger.ps1'=@('Convert-Fast6e2ClaimRequest','Get-Fast6e2Wire','Assert-Fast6e2Claim','New-Fast6e2LedgerState','Add-Fast6e2LedgerGroup','Read-Fast6e2Ledger')
 }
-[IO.File]::WriteAllText($dest,$scriptText.ToString(),[Text.UTF8Encoding]::new($true))
+function Write-OPAFastRuntime($Path,$Definitions,[bool]$SystemFolders){
+    if(Test-Path -LiteralPath $Path){throw 'RuntimeAlreadyExists'}
+    $scriptText=[Text.StringBuilder]::new()
+    [void]$scriptText.AppendLine('#requires -Version 5.1')
+    if($SystemFolders){[void]$scriptText.AppendLine([IO.File]::ReadAllText((Join-Path $PSScriptRoot '../Core/Archive/SystemFolders.ps1')))}
+    foreach($file in $Definitions.Keys){
+        $tokens=$null;$parseErrors=$null
+        $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $file),[ref]$tokens,[ref]$parseErrors)
+        if($parseErrors.Count){throw "Parse failed $file"}
+        foreach($wanted in $Definitions[$file]){
+            $defs=@($ast.EndBlock.Statements | Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $wanted})
+            if($defs.Count -ne 1){throw "Expected one definition of $wanted"}
+            [void]$scriptText.AppendLine($defs[0].Extent.Text)
+        }
+    }
+    [IO.File]::WriteAllText($Path,$scriptText.ToString(),[Text.UTF8Encoding]::new($true))
+}
+Write-OPAFastRuntime $dest $include $true
+Write-OPAFastRuntime (Join-Path $OutputDirectory 'Fast6e2cRuntime.ps1') $indexInclude $false
