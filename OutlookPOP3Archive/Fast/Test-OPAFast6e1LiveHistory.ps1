@@ -22,11 +22,16 @@ param(
     [hashtable]$NativeKeyCounts,
     [hashtable]$PlanSink,
     [hashtable]$Meter,
+    [hashtable]$ImportSink,
     [switch]$HistoryOnly
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-. (Join-Path $PSScriptRoot 'Fast6e1Pop3.ps1')
+$exporting=$null -ne $ImportSink
+if($exporting){
+    if(-not $HistoryOnly -or -not $ReplayProofs -or $ImportSink.Count){throw 'ImportScope'}
+    $retryTicks=@{}
+}else{. (Join-Path $PSScriptRoot 'Fast6e1Pop3.ps1')}
 function Assert-LocalPath([string]$Path) {
     if($Path -notmatch '^[A-Za-z]:\\'){throw 'LocalAbsolutePathRequired'}
     $full=[IO.Path]::GetFullPath($Path)
@@ -153,7 +158,7 @@ try{
                 $rows=@((Field $ledger 'Rows'))
                 if($rows.Count -eq 0 -or ($kind -eq 'Threat' -and $rows.Count -ne 1)){throw 'InvalidLedgerRows'}
                 foreach($row in $rows){if($null -eq $row){throw 'InvalidLedgerRows'};$entry=[string](Field $row $key);if(-not $entry){throw 'MissingLedgerIdentity'};if($own){
-                    if($CompareCandidates){
+                    if($CompareCandidates -or $exporting){
                         if($kind -ceq 'Deferred'){
                             if(-not $deferredRows.ContainsKey($entry)){$deferredRows[$entry]=[Collections.Generic.List[object]]::new()}
                             [void]$deferredRows[$entry].Add($row)
@@ -195,12 +200,12 @@ try{
         }
         if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter OtherMs}
         if($HistoryOnly -and $unknownMode){throw 'UnknownFastHistory'}
-        if($CompareCandidates){
+        if($CompareCandidates -or $exporting){
             if($null -ne $Meter){Set-OPAFast6e2aPhase $Meter HistoryProjectionMs}
             if($unknownMode){throw 'UnknownFastHistory'}
             if($status -cin @('ReadOnlyCompatible','NeedsProofReview')){
                 . (Join-Path $PSScriptRoot 'Fast1SafeHistoryPolicy.ps1')
-                . (Join-Path $PSScriptRoot 'Fast1HistoryProjection.ps1')
+                if($CompareCandidates){. (Join-Path $PSScriptRoot 'Fast1HistoryProjection.ps1')}
                 $retry=[Collections.Generic.List[string]]::new()
                 $now=[datetimeoffset]::UtcNow
                 foreach($entry in $deferredRows.Keys){
@@ -217,12 +222,18 @@ try{
                     }
                     if($threat.Contains($entry) -and (-not $decision.MayHaveLaterTerminalDisposition -or $held.Contains($entry))){throw 'ConflictingThreatDeferred'}
                     if($held.Contains($entry) -or $threat.Contains($entry) -or -not $decision.MayHaveLaterTerminalDisposition){$terminalDeferredCount++;continue}
+                    if($exporting){$retryTicks[$entry]=$decision.NextEligibleUtc.UtcDateTime.Ticks}
                     if($decision.Eligible){[void]$retry.Add([string]$entry)}else{$cooldownCount++}
                 }
                 foreach($entry in $held){if($threat.Contains($entry)){throw 'ConflictingHeldThreat'}}
                 $projectedRetryCount=$retry.Count
                 $referenceIds=@(Get-OPAARCH8e3SourceIndexIds -Index ([pscustomobject]@{Entries=@($index.Values | ForEach-Object {$_.Raw})}) -SourcePst $source)
-                $projection=Compare-Fast1HistoryProjection -SafeCandidates $SafeCandidates -NativeCandidates $NativeCandidates -ReferenceIndexIds $referenceIds -FastIndexIds $ownIndexIds.ToArray() -DeferredIds @($deferred) -HeldIds @($held) -ThreatIds @($threat) -RetryIds $retry.ToArray() -BatchSize $BatchSize
+                if($exporting){
+                    $referenceSet=[Collections.Generic.HashSet[string]]::new([string[]]$referenceIds,[StringComparer]::OrdinalIgnoreCase)
+                    if(-not $referenceSet.SetEquals($ownIndexIds.ToArray())){throw 'SafeSourceIndexMismatch'}
+                }else{
+                    $projection=Compare-Fast1HistoryProjection -SafeCandidates $SafeCandidates -NativeCandidates $NativeCandidates -ReferenceIndexIds $referenceIds -FastIndexIds $ownIndexIds.ToArray() -DeferredIds @($deferred) -HeldIds @($held) -ThreatIds @($threat) -RetryIds $retry.ToArray() -BatchSize $BatchSize
+                }
             }
         }
     }
@@ -268,6 +279,17 @@ $result | Add-Member NoteProperty RoutePlanStatus 'Blocked'
 $result | Add-Member NoteProperty RoutePlanReason 'HistoryProofOrProjectionNotAccepted'
 $result | Add-Member NoteProperty SharedLeaseHeld ($null -ne $LiveLease -and -not $LiveLease.Closed)
 $result | Add-Member NoteProperty HistorySnapshotDigest $(if($unchanged){Get-Fast6e1SnapshotHash $before}else{''})
+# Private, in-process handoff only. Never include identities in the report.
+if($exporting -and $replayMatched -and $unclassified -eq 0 -and $result.SharedLeaseHeld -and
+   $replayResult.ReplayedUnknownClaims -eq 0 -and $replayResult.ReplayedVerifiedReceipts -eq $ownIndex -and
+   $replayResult.ReplayedHeldReceipts -eq $held.Count){
+    $ImportSink.Records=$index
+    $ImportSink.Moved=$ownIndexIds
+    $ImportSink.Held=$held
+    $ImportSink.Threat=$threat
+    $ImportSink.Deferred=$deferred
+    $ImportSink.RetryTicks=$retryTicks
+}
 if(-not $HistoryOnly -and $unchanged -and $status -cin @('ReadOnlyCompatible','NeedsProofReview') -and $null -ne $projection -and $projection.ProjectedSetsMatch -and $replayMatched -and $unclassified -eq 0){
     . {
         try{

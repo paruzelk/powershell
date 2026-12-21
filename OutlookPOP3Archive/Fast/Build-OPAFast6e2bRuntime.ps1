@@ -24,12 +24,13 @@ $include=[ordered]@{
 }
 # Keep all FastHistory support outside the original standalone runtime.
 $indexInclude=[ordered]@{
+    'Fast6cRouting.ps1'=@('Get-Fast6cArchiveInventory')
     'Fast2cCommon.ps1'=@('Get-Fast2cHash')
     'Fast3aRecovery.ps1'=@('ConvertTo-Fast3aInteger','Assert-Fast3aObservation')
     'Fast5Policy.ps1'=@('Read-Fast5Record','New-Fast5Request')
     'Fast6d3Journal.ps1'=@('Get-Fast6d3GroupPaths')
     'Fast6eJournal.ps1'=@('ConvertTo-Fast6eStamp','Assert-Fast6eRetryEvidence','Add-Fast6eReceiptState')
-    'Fast6e1Pop3.ps1'=@('Get-Fast6e1LeaseNames','Open-Fast6e1LiveLease','Close-Fast6e1LiveLease','Assert-Fast6e1LiveLease')
+    'Fast6e1Pop3.ps1'=@('Get-Fast6e1LeaseNames','Open-Fast6e1LiveLease','Close-Fast6e1LiveLease','Assert-Fast6e1LiveLease','Get-Fast6e1HistorySnapshot','Get-Fast6e1SnapshotHash')
     'Fast6e1Transport.ps1'=@('Assert-Fast6e1Context','New-Fast6e1GroupRequest')
     'Fast6e2Fence.ps1'=@('Assert-Fast6e2Owner','Assert-Fast6e2Fence','Get-Fast6e2EnrolledOwner')
     'Fast6e2Ledger.ps1'=@('Convert-Fast6e2ClaimRequest','Get-Fast6e2Wire','Assert-Fast6e2Claim','New-Fast6e2LedgerState','Add-Fast6e2LedgerGroup','Read-Fast6e2Ledger')

@@ -133,7 +133,7 @@ function Invoke-OPAFast6e2b2Plans {
         [void](Get-Fast6e2Context $source $ProfileName)
         $r.Stage='ReaderStartup'
         $build=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'BUILD-INFO.json') -Raw | ConvertFrom-Json
-        if($build.Build -cnotin @('FAST6e2b2','FAST6e2c') -or ($null -ne $History -and $build.Build -cne 'FAST6e2c')){throw 'PlanHostBuild'}
+        if($build.Build -cnotin @('FAST6e2b2','FAST6e2c','FAST6e2d') -or ($null -ne $History -and $build.Build -cnotin @('FAST6e2c','FAST6e2d'))){throw 'PlanHostBuild'}
         $reader=Open-Fast6d3Binary 'OPAFast6d1Reader.exe'
         $ch=Open-OPAFast6e2b2Channel $reader.Path $TimeoutSeconds -Fixture:$Fixture
         $r.ReaderProcesses=1;$r.StartupMs=$ch.StartupMs;$r.MapiInitializeMs=$ch.InitMs;$r.NativeBits=$ch.Bits
@@ -163,7 +163,7 @@ function Invoke-OPAFast6e2b2Plans {
                 if(-not $p.HistoryFiltered){throw 'IndexNotApplied'}
                 $r.HistoryRead=$p.HistoryRead
                 $r.HistoryFiltered=$true
-                foreach($field in @('OlderOrdinary','MovedExcluded','IdentityConflicts','RetryCooldown','RetryDue')){
+                foreach($field in @('OlderOrdinary','MovedExcluded','IdentityConflicts','RetryCooldown','RetryDue','SafeExcluded','SafeMovedExcluded','SafeHeldExcluded','SafeThreatExcluded','SafeDeferredExcluded','SafeRetryCandidates','SelectionPhase')){
                     $r.Samples[-1] | Add-Member NoteProperty $field $p.$field
                 }
             }

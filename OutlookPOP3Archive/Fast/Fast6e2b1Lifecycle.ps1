@@ -72,7 +72,7 @@ function Invoke-OPAFast6e2b1Comparison {
         $r.Stage='Reader'
         $reader=Open-Fast6d3Binary 'OPAFast6d1Reader.exe'
         $build=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'BUILD-INFO.json') -Raw | ConvertFrom-Json
-        if($build.Build -cnotin @('FAST6e2b1','FAST6e2b2','FAST6e2c') -or $build.NativeBits -notin @(32,64)){throw 'LifecycleBuild'}
+        if($build.Build -cnotin @('FAST6e2b1','FAST6e2b2','FAST6e2c','FAST6e2d') -or $build.NativeBits -notin @(32,64)){throw 'LifecycleBuild'}
         $r.NativeBits=[int]$build.NativeBits
         $order=if($SharedFirst){@(3,1,1,1)}else{@(1,1,1,3)}
         foreach($count in $order){

@@ -47,13 +47,16 @@ Describe 'FAST6e2b standalone package' {
     AfterEach {
         if(Test-Path -LiteralPath $dir){Remove-Item -LiteralPath $dir -Recurse -Force}
     }
-    It 'loads only reader and standalone scripts with no Safe entry points' {
+    It 'ships only the reader, standalone scripts and read-only Safe proof validators' {
         $names=@(Get-ChildItem -LiteralPath $package -Recurse -File -Filter '*.ps1' | Sort-Object Name)
-        ($names.Name -join ',') | Should -Be 'Fast6e2b1Lifecycle.ps1,Fast6e2b2Host.ps1,Fast6e2bRuntime.ps1,Fast6e2bStandalone.ps1,Fast6e2cIndex.ps1,Fast6e2cRuntime.ps1,Invoke-OPAFast6e2b1Lifecycle.ps1,Invoke-OPAFast6e2b2Plans.ps1,Invoke-OPAFast6e2bStandalone.ps1,Invoke-OPAFast6e2cIndex.ps1'
+        ($names.Name -join ',') | Should -Be 'Fast1OriginalProofReaders.ps1,Fast1ProofReplay.ps1,Fast1SafeHistoryPolicy.ps1,Fast6e2b1Lifecycle.ps1,Fast6e2b2Host.ps1,Fast6e2bRuntime.ps1,Fast6e2bStandalone.ps1,Fast6e2cIndex.ps1,Fast6e2cRuntime.ps1,Fast6e2dImport.ps1,Invoke-OPAFast6e2b1Lifecycle.ps1,Invoke-OPAFast6e2b2Plans.ps1,Invoke-OPAFast6e2bStandalone.ps1,Invoke-OPAFast6e2cIndex.ps1,Invoke-OPAFast6e2dImport.ps1,Test-OPAFast6e1LiveHistory.ps1'
         foreach($item in $names){
             $code=[IO.File]::ReadAllText($item.FullName)
-            $code | Should -Not -Match 'Get-Fast1SafeSnapshot|Get-OPAArchiveCandidates|Invoke-Fast1gReplay|\.Move\(|\.GetTable\(|Write-Fast5Record|Enable-Fast6e2Fence|OPAFast6e2Writer'
-            if($item.Name -notmatch '6e2c'){
+            $code | Should -Not -Match 'Get-Fast1SafeSnapshot|Get-OPAArchiveCandidates|\.Move\(|\.GetTable\(|Write-Fast5Record|Enable-Fast6e2Fence|OPAFast6e2Writer'
+            if($item.Name -notin @('Fast1ProofReplay.ps1','Test-OPAFast6e1LiveHistory.ps1')){
+                $code | Should -Not -Match 'Invoke-Fast1gReplay'
+            }
+            if($item.Name -notmatch '6e2[cd]'){
                 $code | Should -Not -Match 'FastHistory\\|Open-Fast6e1LiveLease'
             }
         }

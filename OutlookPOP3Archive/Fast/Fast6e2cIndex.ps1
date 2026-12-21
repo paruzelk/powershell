@@ -24,8 +24,17 @@ function Assert-OPAFast6e2cScope($History,$Context){
 function Invoke-OPAFast6e2cIndex {
     [CmdletBinding()]
     param([string]$SourcePst,[string]$ProfileName,[bool]$TestConfirmed,[datetime]$Cutoff,
-          [ValidateRange(1,500)][int]$BatchSize,[ValidateRange(5,300)][int]$TimeoutSeconds,[switch]$Fixture)
+          [ValidateRange(1,500)][int]$BatchSize,[ValidateRange(5,300)][int]$TimeoutSeconds,[switch]$Fixture,[switch]$UseSafeIndex,[switch]$ImportSafeHistory)
     $watch=[Diagnostics.Stopwatch]::StartNew()
+    if($UseSafeIndex){
+        $r.Schema='OPA.Fast6e2d.Import.1'
+        foreach($name in @('SafeIndexBytes','SafeCheckpoints','SafeMoved','SafeArchivePaths','SafeExclusions','SafeDeferred','SafeHeld','SafeThreat','CacheWrites','SafeIndexMs')){
+            $r | Add-Member NoteProperty $name 0
+        }
+        $r | Add-Member NoteProperty SafeIndexMode 'None'
+        $r | Add-Member NoteProperty SafeIndexDigest ''
+        $r | Add-Member NoteProperty ProofReplayStatus 'NotRun'
+    }
     $lease=$null
     $r=[pscustomobject]@{
         Schema='OPA.Fast6e2c.Index.1';Status='Blocked';Stage='Input';Reason='Input';Fixture=[bool]$Fixture
@@ -85,6 +94,14 @@ function Invoke-OPAFast6e2cIndex {
         if($index.Ids.Count -ne $index.Keys.Count -or $index.Moved -ne $index.ArchiveIds.Count -or $index.Moved+$index.Last.Count -ne $index.Ids.Count){throw 'IndexAccounting'}
         $history=@{Source=$source;Enrolled=$enrolled;Context=$ctx;Owner=$owner;Lease=$lease;Index=$index;AsOf=[datetimeoffset]::UtcNow}
         Write-Verbose ("FAST6e2c {0}, groups {1}, indexed {2} in {3} ms" -f $r.Layout,$r.LedgerGroups,$r.IndexedIds,$r.IndexLoadMs)
+        if($UseSafeIndex){
+            $r.Stage='SafeIndex'
+            $load.Restart()
+            try{Open-OPAFast6e2dIndex $history $ProfileName ([bool]$ImportSafeHistory) $r}
+            finally{$r.SafeIndexMs=[math]::Round($load.Elapsed.TotalMilliseconds,3)}
+            $history.AsOf=[datetimeoffset]::UtcNow
+            Write-Verbose ("FAST6e2d {0}, exclusions {1} in {2} ms" -f $r.SafeIndexMode,$r.SafeExclusions,$r.SafeIndexMs)
+        }
         $r.Stage='Planning'
         $plans=Invoke-OPAFast6e2b2Plans $source $ProfileName $true $Cutoff $BatchSize $TimeoutSeconds -Fixture:$Fixture -History $history
         foreach($field in @('NativeBits','ReaderProcesses','NativeScans','PlansCompleted','HistoryFiltered','SnapshotStable','PlanStable','ShutdownVerified','FirstPlanMs','RepeatMedianMs','PlansTotalMs','ShutdownMs','MapiUninitializeMs','Samples','Groups')){
@@ -94,6 +111,7 @@ function Invoke-OPAFast6e2cIndex {
         $r.Stage='Recheck'
         Assert-OPAFast6e2cScope $history (Get-Fast6e2Context $source $ProfileName)
         if($enrolled){
+            if($UseSafeIndex -and (Get-OPAFast6e2dStamp $lease) -cne $history.Stamp){throw 'SafeInventoryChanged'}
             $after=Get-OPAFast6e2cManifest $journal
             if($after.Count -ne $manifest.Count){throw 'IndexHistoryChanged'}
             foreach($name in $manifest.Keys){
@@ -103,7 +121,9 @@ function Invoke-OPAFast6e2cIndex {
         if(-not $r.HistoryFiltered -or $r.PlansCompleted -ne 5 -or -not $r.ShutdownVerified){throw 'IndexPlanAccounting'}
         $r.Stage='Completed'
         $r.Status=$plans.Status
-        $r.Reason=if($plans.Reason -ceq 'FiveMatchingPlans'){'FiveMatchingIndexedPlans'}else{$plans.Reason}
+        $r.Reason=if($plans.Reason -cne 'FiveMatchingPlans'){$plans.Reason}
+                  elseif($UseSafeIndex -and $enrolled){'FiveMatchingImportedPlans'}
+                  else{'FiveMatchingIndexedPlans'}
     }catch{
         $r.Reason=if($_.Exception.Message -cmatch '^[A-Za-z][A-Za-z0-9]{0,63}$'){$_.Exception.Message}else{'IndexFailure'}
     }finally{

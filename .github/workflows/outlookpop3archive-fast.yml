@@ -1,4 +1,4 @@
-name: OutlookPOP3Archive FAST6e2c in-memory receipt index Windows
+name: OutlookPOP3Archive FAST6e2d import Safe history Windows
 on:
   push:
     branches: [feature/outlookpop3archive-2.6.5-fast]
@@ -12,10 +12,10 @@ permissions:
   contents: read
 env:
   # Update this single build label for every new Fast build; do not append the commit SHA to artifact names.
-  OPA_FAST_BUILD: FAST6e2c
+  OPA_FAST_BUILD: FAST6e2d
 jobs:
   fast1:
-    name: FAST6e2c ${{ matrix.arch }} build and synthetic checks
+    name: FAST6e2d ${{ matrix.arch }} build and synthetic checks
     runs-on: windows-2022
     timeout-minutes: 20
     strategy:
@@ -100,7 +100,7 @@ jobs:
           & ./OutlookPOP3Archive/Fast/Test-OPAFast6e1Synthetic.ps1 -Observer (Resolve-Path '_fastbuild/Release/OPAFast6e1Observer.exe').Path
           & ./OutlookPOP3Archive/Fast/Test-OPAFast6e1aSynthetic.ps1
           & ./OutlookPOP3Archive/Fast/Test-OPAFast6e2Synthetic.ps1 -Writer (Resolve-Path '_fastbuild/Release/OPAFast6e2Writer.exe').Path
-      - name: Check FAST6e1a through FAST6e2c
+      - name: Check FAST6e1a through FAST6e2d
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
@@ -120,7 +120,7 @@ jobs:
           }
           $errorsFound=@(Invoke-ScriptAnalyzer -Path "$dir/Fast1ProofReplay.ps1" -Severity Error)
           if($errorsFound.Count){$errorsFound | Format-List;throw 'PSScriptAnalyzer failed on replay'}
-          Write-Host 'FAST6e2c PSScriptAnalyzer PASS (Error severity)'
+          Write-Host 'FAST6e2d PSScriptAnalyzer PASS (Error severity)'
           $suite=Invoke-Pester -Path "$dir/Fast6e1a.Tests.ps1" -PassThru
           if($suite.Result -ne 'Passed' -or $suite.PassedCount -ne 6 -or $suite.FailedCount -ne 0){throw 'FAST6e1a Pester failed'}
           Write-Host "FAST6e1a Pester PASS $($suite.PassedCount)"
@@ -168,6 +168,10 @@ jobs:
           Copy-Item OutlookPOP3Archive/Fast/Fast6e2b1Lifecycle.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast6e2b1Lifecycle.ps1,OutlookPOP3Archive/docs/FAST6e2b1-LIFECYCLE.md _fastartifact/
           Copy-Item OutlookPOP3Archive/Fast/Fast6e2b2Host.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast6e2b2Plans.ps1,OutlookPOP3Archive/docs/FAST6e2b2-PLANS.md _fastartifact/
           Copy-Item OutlookPOP3Archive/Fast/Fast6e2cIndex.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast6e2cIndex.ps1,OutlookPOP3Archive/docs/FAST6e2c-INDEX.md _fastartifact/
+          Copy-Item OutlookPOP3Archive/Fast/Fast6e2dImport.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast6e2dImport.ps1,OutlookPOP3Archive/docs/FAST6e2d-IMPORT.md _fastartifact/
+          foreach($file in @('Fast1OriginalProofReaders.ps1','Fast1ProofReplay.ps1','Fast1SafeHistoryPolicy.ps1','Test-OPAFast6e1LiveHistory.ps1')){
+            Copy-Item (Join-Path 'OutlookPOP3Archive/Fast' $file) _fastartifact/
+          }
           foreach($scriptFile in @(Get-ChildItem _fastartifact -File -Filter '*.ps1')){
             $bytes=[IO.File]::ReadAllBytes($scriptFile.FullName)
             if([BitConverter]::ToString($bytes,0,3) -cne 'EF-BB-BF'){throw 'Missing script BOM'}
@@ -176,7 +180,7 @@ jobs:
           }
           Get-ChildItem _mapistub -File -Filter 'LICENSE*' | Copy-Item -Destination _fastartifact/
           if($env:OPA_FAST_BUILD -cnotmatch '^FAST[A-Za-z0-9-]+$'){throw 'Invalid Fast build label'}
-          $info=[ordered]@{Schema='OPA.Fast1.Build.1';Build=$env:OPA_FAST_BUILD;SourceCommit=$env:GITHUB_SHA;ArtifactArchitecture='${{ matrix.artifact_arch }}';SafeBaseline='f2236661ac7d08698e5cefe0c15b3a7cbddeeb46';MAPIStubCommit='6be25b93855b947b4799b22323e8d50162d07560';NativeBits=${{ matrix.bits }};WriterPermit=$false;ExplicitTestWriterIncluded=$false;ProductionReady=$false;LiveOutlookTested=$false;Standalone=$true;SafeRuntimeIncluded=$false;FastReceiptIndex=$true;SafeHistoryImport=$false}
+          $info=[ordered]@{Schema='OPA.Fast1.Build.1';Build=$env:OPA_FAST_BUILD;SourceCommit=$env:GITHUB_SHA;ArtifactArchitecture='${{ matrix.artifact_arch }}';SafeBaseline='f2236661ac7d08698e5cefe0c15b3a7cbddeeb46';MAPIStubCommit='6be25b93855b947b4799b22323e8d50162d07560';NativeBits=${{ matrix.bits }};WriterPermit=$false;ExplicitTestWriterIncluded=$false;ProductionReady=$false;LiveOutlookTested=$false;Standalone=$true;SafeRuntimeIncluded=$false;FastReceiptIndex=$true;SafeHistoryImport=$true}
           [IO.File]::WriteAllText("$pwd\_fastartifact\BUILD-INFO.json",($info | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
           $artifactRoot=(Resolve-Path _fastartifact).Path
           $lines=@(Get-ChildItem _fastartifact -File -Recurse | Sort-Object FullName | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(),$_.FullName.Substring($artifactRoot.Length+1).Replace('\','/') })
@@ -209,6 +213,12 @@ jobs:
           $r=& ./_fastartifact/Invoke-OPAFast6e2cIndex.ps1 -SourcePst 'invalid-relative.pst' -ProfileName Fixture -ConfirmTestPst
           if($r.Status -ne 'Blocked' -or $r.Reason -ne 'PilotLocalPathRequired' -or $r.ReaderProcesses -or $r.WriterPermit -or $r.JournalWrites){throw 'Index input gate failed'}
           Write-Host 'FAST6e2c packaged index PASS'
+          $suite=Invoke-Pester -Path './OutlookPOP3Archive/Fast/Fast6e2d.Tests.ps1' -PassThru
+          if($suite.Result -ne 'Passed' -or $suite.PassedCount -ne 12 -or $suite.FailedCount -ne 0){throw 'FAST6e2d Pester failed'}
+          Write-Host "FAST6e2d Pester PASS $($suite.PassedCount)"
+          $r=& ./_fastartifact/Invoke-OPAFast6e2dImport.ps1 -SourcePst 'invalid-relative.pst' -ProfileName Fixture -ConfirmTestPst -ImportSafeHistory
+          if($r.Status -ne 'Blocked' -or $r.Reason -ne 'PilotLocalPathRequired' -or $r.ReaderProcesses -or $r.WriterPermit -or $r.CacheWrites){throw 'Import input gate failed'}
+          Write-Host 'FAST6e2d packaged import PASS'
       - uses: actions/upload-artifact@v4
         with:
           name: OutlookPOP3Archive-${{ env.OPA_FAST_BUILD }}-${{ matrix.artifact_arch }}

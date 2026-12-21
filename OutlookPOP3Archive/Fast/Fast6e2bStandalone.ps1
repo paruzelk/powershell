@@ -87,8 +87,12 @@ function Select-OPAFast6e2bBatch($Decoded,[ValidateRange(1,500)][int]$BatchSize,
     # ArchiveDate,EntryID order. Only the first BatchSize keys are kept.
     $rank=[Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
     $byRank=@{};$missing=0;$duplicate=0;$unknown=0;$eligible=0
+    $safe=$null
+    $safeMoved=0;$safeHeld=0;$safeThreat=0;$safeDeferred=0
+    $retryRows=[Collections.Generic.List[object]]::new()
     $moved=0;$conflict=0;$cooldown=0;$due=0
     if($null -ne $History){
+        if($History.ContainsKey('Safe')){$safe=$History.Safe}
         $index=$History.Index
         if(-not $index.Compact -or $index.Invalid -or $null -ne $index.Pending){throw 'IndexNotReady'}
     }
@@ -107,6 +111,18 @@ function Select-OPAFast6e2bBatch($Decoded,[ValidateRange(1,500)][int]$BatchSize,
                 $due++
             }elseif($index.Keys.ContainsKey($m.SearchKey)){$conflict++;continue}
         }
+        if($null -ne $safe){
+            $id=$m.EntryID
+            if($safe.Moved.ContainsKey($id)){$safeMoved++;continue}
+            if($safe.Held.ContainsKey($id)){$safeHeld++;continue}
+            if($safe.Threat.ContainsKey($id)){$safeThreat++;continue}
+            if($safe.Deferred.ContainsKey($id)){
+                $safeDeferred++
+                $ticks=$safe.Deferred[$id]
+                if($ticks -gt 0 -and $History.AsOf.UtcDateTime.Ticks -ge $ticks){$retryRows.Add($m)}
+                continue
+            }
+        }
         $eligible++
         $key=$m.ArchiveDate.Ticks.ToString('D19',[Globalization.CultureInfo]::InvariantCulture)+$m.EntryID
         if($rank.Count -eq $BatchSize){
@@ -124,9 +140,22 @@ function Select-OPAFast6e2bBatch($Decoded,[ValidateRange(1,500)][int]$BatchSize,
         $metadata[$candidate.EntryID]=$candidate
         $candidate
     })
+    $phase=if($eligible){'Ordinary'}else{'None'}
+    # These rows already passed Fast identity and metadata checks.
+    if(-not $eligible -and $retryRows.Count){
+        $phase='Retry'
+        $eligible=$retryRows.Count
+        $safeDeferred-=$eligible
+        $retryBatch=Select-OPAFast6e2bBatch @{Older=$retryRows;KeyCounts=$Decoded.KeyCounts} $BatchSize
+        $metadata=$retryBatch.Metadata
+        $batch=$retryBatch.Candidates
+    }
+    $safeExcluded=$safeMoved+$safeHeld+$safeThreat+$safeDeferred
     $skipped=$missing+$duplicate+$unknown
-    if($eligible+$skipped+$moved+$conflict+$cooldown -ne $Decoded.Older.Count -or $batch.Count -ne [math]::Min($BatchSize,$eligible)){throw 'StandaloneSelectionAccounting'}
-    [pscustomobject]@{Candidates=$batch;Metadata=$metadata;Eligible=$eligible;Skipped=$skipped;Missing=$missing;Duplicate=$duplicate;Unknown=$unknown;MovedExcluded=$moved;IdentityConflicts=$conflict;RetryCooldown=$cooldown;RetryDue=$due}
+    if($eligible+$safeExcluded+$skipped+$moved+$conflict+$cooldown -ne $Decoded.Older.Count -or $batch.Count -ne [math]::Min($BatchSize,$eligible)){throw 'StandaloneSelectionAccounting'}
+    [pscustomobject]@{Candidates=$batch;Metadata=$metadata;Eligible=$eligible;Skipped=$skipped;Missing=$missing;Duplicate=$duplicate;Unknown=$unknown;MovedExcluded=$moved;IdentityConflicts=$conflict;RetryCooldown=$cooldown;RetryDue=$due
+        SafeExcluded=$safeExcluded;SafeMovedExcluded=$safeMoved;SafeHeldExcluded=$safeHeld;SafeThreatExcluded=$safeThreat
+        SafeDeferredExcluded=$safeDeferred;SafeRetryCandidates=$retryRows.Count;SelectionPhase=$phase}
 }
 
 function Set-OPAFast6e2bPhase($Clock,[string]$Name){
@@ -192,7 +221,7 @@ function Invoke-OPAFast6e2bPlan {
         $s=Select-OPAFast6e2bBatch $d $BatchSize $History
         if($null -ne $History){
             $r.HistoryFiltered=$true
-            foreach($field in @('MovedExcluded','IdentityConflicts','RetryCooldown','RetryDue')){
+            foreach($field in @('MovedExcluded','IdentityConflicts','RetryCooldown','RetryDue','SafeExcluded','SafeMovedExcluded','SafeHeldExcluded','SafeThreatExcluded','SafeDeferredExcluded','SafeRetryCandidates','SelectionPhase')){
                 $r | Add-Member NoteProperty $field $s.$field
             }
         }
