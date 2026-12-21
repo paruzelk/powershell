@@ -24,7 +24,7 @@ function Assert-OPAFast6e2cScope($History,$Context){
 function Invoke-OPAFast6e2cIndex {
     [CmdletBinding()]
     param([string]$SourcePst,[string]$ProfileName,[bool]$TestConfirmed,[datetime]$Cutoff,
-          [ValidateRange(1,500)][int]$BatchSize,[ValidateRange(5,300)][int]$TimeoutSeconds,[switch]$Fixture,[switch]$UseSafeIndex,[switch]$ImportSafeHistory)
+          [ValidateRange(1,500)][int]$BatchSize,[ValidateRange(5,300)][int]$TimeoutSeconds,[switch]$Fixture,[switch]$UseSafeIndex,[switch]$ImportSafeHistory,[switch]$CheckRoutes)
     $watch=[Diagnostics.Stopwatch]::StartNew()
     $lease=$null
     $r=[pscustomobject]@{
@@ -47,7 +47,14 @@ function Invoke-OPAFast6e2cIndex {
         $r | Add-Member NoteProperty SafeIndexDigest ''
         $r | Add-Member NoteProperty ProofReplayStatus 'NotRun'
     }
+    if($CheckRoutes){
+        $r.Schema='OPA.Fast6e2e.Routes.1'
+        $r.HypotheticalNewArchives=$false
+        $r | Add-Member NoteProperty AllAllocatedRowsReady $false
+        $r | Add-Member NoteProperty RouteStatus 'NotEvaluated'
+    }
     try{
+        if($CheckRoutes -and (-not $UseSafeIndex -or $ImportSafeHistory)){throw 'ReadOnlyRoutesRequired'}
         if(-not $TestConfirmed -or -not $ProfileName.Trim() -or $ProfileName -ieq 'OPA-FAST2C'){throw 'ExplicitTestOnly'}
         $source=Get-Fast2cLocalPath $SourcePst
         if([IO.Path]::GetExtension($source) -ine '.pst'){throw 'LocalPstRequired'}
@@ -102,6 +109,10 @@ function Invoke-OPAFast6e2cIndex {
             $history.AsOf=[datetimeoffset]::UtcNow
             Write-Verbose ("FAST6e2d {0}, exclusions {1} in {2} ms" -f $r.SafeIndexMode,$r.SafeExclusions,$r.SafeIndexMs)
         }
+        if($CheckRoutes){
+            $r.Stage='ArchiveInventory'
+            Initialize-OPAFast6e2eRoutes $history $r
+        }
         $r.Stage='Planning'
         $plans=Invoke-OPAFast6e2b2Plans $source $ProfileName $true $Cutoff $BatchSize $TimeoutSeconds -Fixture:$Fixture -History $history
         foreach($field in @('NativeBits','ReaderProcesses','NativeScans','PlansCompleted','HistoryFiltered','SnapshotStable','PlanStable','ShutdownVerified','FirstPlanMs','RepeatMedianMs','PlansTotalMs','ShutdownMs','MapiUninitializeMs','Samples','Groups')){
@@ -117,6 +128,11 @@ function Invoke-OPAFast6e2cIndex {
             foreach($name in $manifest.Keys){
                 if($manifest[$name] -cne $after[$name]){throw 'IndexHistoryChanged'}
             }
+        }
+        if($CheckRoutes){
+            if(-not $r.HistoryFiltered){throw 'IndexNotApplied'}
+            Complete-OPAFast6e2eRoutes $history $r
+            return $r
         }
         if(-not $r.HistoryFiltered -or $r.PlansCompleted -ne 5 -or -not $r.ShutdownVerified){throw 'IndexPlanAccounting'}
         $r.Stage='Completed'

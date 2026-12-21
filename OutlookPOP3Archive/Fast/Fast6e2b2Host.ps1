@@ -133,14 +133,17 @@ function Invoke-OPAFast6e2b2Plans {
         [void](Get-Fast6e2Context $source $ProfileName)
         $r.Stage='ReaderStartup'
         $build=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'BUILD-INFO.json') -Raw | ConvertFrom-Json
-        if($build.Build -cnotin @('FAST6e2b2','FAST6e2c','FAST6e2d') -or ($null -ne $History -and $build.Build -cnotin @('FAST6e2c','FAST6e2d'))){throw 'PlanHostBuild'}
+        if($build.Build -cnotin @('FAST6e2b2','FAST6e2c','FAST6e2d','FAST6e2e') -or ($null -ne $History -and $build.Build -cnotin @('FAST6e2c','FAST6e2d','FAST6e2e'))){throw 'PlanHostBuild'}
+        $routes=$null -ne $History -and $History.ContainsKey('Routes')
+        if($routes -and $build.Build -cne 'FAST6e2e'){throw 'RouteBuild'}
+        $passes=if($routes){2}else{5}
         $reader=Open-Fast6d3Binary 'OPAFast6d1Reader.exe'
         $ch=Open-OPAFast6e2b2Channel $reader.Path $TimeoutSeconds -Fixture:$Fixture
         $r.ReaderProcesses=1;$r.StartupMs=$ch.StartupMs;$r.MapiInitializeMs=$ch.InitMs;$r.NativeBits=$ch.Bits
         if($ch.Bits -ne $build.NativeBits -or $ch.Fixture -ne [bool]$Fixture){throw 'PlanHostMismatch'}
         $r.Stage='Planning'
-        for($i=1;$i -le 5;$i++){
-            Write-Verbose "FAST6e2b2 planning $i/5"
+        for($i=1;$i -le $passes;$i++){
+            Write-Verbose "FAST planning $i/$passes"
             $ch.SnapshotHash='';$ch.PlanHash=''
             $p=Invoke-OPAFast6e2bPlan $source $ProfileName $true Benchmark $Cutoff $BatchSize $TimeoutSeconds $ch $History
             $r.NativeScans=$ch.Count
@@ -179,10 +182,14 @@ function Invoke-OPAFast6e2b2Plans {
         $r.Stage='Completed';$r.SnapshotStable=$sameRows;$r.PlanStable=$samePlan
         $r.PlansTotalMs=[math]::Round($r.PlansTotalMs,3)
         if($sameRows -and $samePlan){
-            $repeat=@($r.Samples[1..4] | ForEach-Object {$_.PlanMs} | Sort-Object)
-            $r.RepeatMedianMs=[math]::Round(($repeat[1]+$repeat[2])/2,3)
+            if($routes){
+                $r.RepeatMedianMs=$r.Samples[1].PlanMs
+            }else{
+                $repeat=@($r.Samples[1..4] | ForEach-Object {$_.PlanMs} | Sort-Object)
+                $r.RepeatMedianMs=[math]::Round(($repeat[1]+$repeat[2])/2,3)
+            }
             $r.Status=if($Fixture){'FixtureCompleted'}else{'DiagnosticsCompleted'}
-            $r.Reason='FiveMatchingPlans'
+            $r.Reason=if($routes){'TwoMatchingPlans'}else{'FiveMatchingPlans'}
         }else{
             $r.Status='Inconclusive'
             $r.Reason=if(-not $sameRows){'SnapshotChanged'}else{'PlanChanged'}

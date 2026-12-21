@@ -77,7 +77,7 @@ function Read-OPAFast6e2dCache([string]$Path,$Owner,[string]$Stamp){
         if($reader.ReadString() -cne 'OPA.Fast6e2d.SafeIndex.1' -or $reader.ReadString() -cne $Owner.Hash -or
            $reader.ReadString() -cne $Owner.Record.HistoryDigest){throw 'SafeIndexScope'}
         if($reader.ReadString() -cne $Stamp){throw 'SafeInventoryChanged'}
-        $view=@{Moved=@{};Archives=[Collections.Generic.List[string]]::new();Held=@{};Threat=@{};Deferred=@{}
+        $view=@{Moved=@{};Proof=@{};Archives=[Collections.Generic.List[string]]::new();Held=@{};Threat=@{};Deferred=@{}
                 Checkpoints=$reader.ReadInt32();Bytes=$length;FileHash=(Get-Fast2cHash $bytes)}
         if($view.Checkpoints -lt 1){throw 'SafeIndexCheckpoints'}
         $excluded=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -93,7 +93,15 @@ function Read-OPAFast6e2dCache([string]$Path,$Owner,[string]$Stamp){
                     if($archiveId -notmatch '^(?:[a-f0-9]{2}){1,4096}$'){throw 'SafeArchiveIdentity'}
                     $part=$reader.ReadInt32()
                     if($part -lt 0 -or $part -gt $view.Archives.Count){throw 'SafeArchiveSlot'}
-                    if($part -eq $view.Archives.Count){$view.Archives.Add($reader.ReadString())}
+                    if($part -eq $view.Archives.Count){
+                        $pathName=$reader.ReadString()
+                        $view.Archives.Add($pathName)
+                        $view.Proof.Add($pathName,[pscustomobject]@{Count=0;Samples=[Collections.Generic.List[object]]::new()})
+                    }
+                    # Rebuild bounded witness samples while decoding the existing v1 index.
+                    $proof=$view.Proof[$view.Archives[$part]]
+                    $proof.Count++
+                    if($proof.Samples.Count -lt 3){$proof.Samples.Add([pscustomobject]@{ArchiveEntryId=$archiveId})}
                     $view.Moved.Add($id,([string]$part+'/'+$archiveId))
                 }elseif($kind -ceq 'Deferred'){
                     $ticks=$reader.ReadInt64()

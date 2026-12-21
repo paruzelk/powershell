@@ -49,7 +49,7 @@ Describe 'FAST6e2b standalone package' {
     }
     It 'ships only the reader, standalone scripts and read-only Safe proof validators' {
         $names=@(Get-ChildItem -LiteralPath $package -Recurse -File -Filter '*.ps1' | Sort-Object Name)
-        ($names.Name -join ',') | Should -Be 'Fast1OriginalProofReaders.ps1,Fast1ProofReplay.ps1,Fast1SafeHistoryPolicy.ps1,Fast6e2b1Lifecycle.ps1,Fast6e2b2Host.ps1,Fast6e2bRuntime.ps1,Fast6e2bStandalone.ps1,Fast6e2cIndex.ps1,Fast6e2cRuntime.ps1,Fast6e2dImport.ps1,Invoke-OPAFast6e2b1Lifecycle.ps1,Invoke-OPAFast6e2b2Plans.ps1,Invoke-OPAFast6e2bStandalone.ps1,Invoke-OPAFast6e2cIndex.ps1,Invoke-OPAFast6e2dImport.ps1,Test-OPAFast6e1LiveHistory.ps1'
+        ($names.Name -join ',') | Should -Be 'Fast1OriginalProofReaders.ps1,Fast1ProofReplay.ps1,Fast1SafeHistoryPolicy.ps1,Fast6e2b1Lifecycle.ps1,Fast6e2b2Host.ps1,Fast6e2bRuntime.ps1,Fast6e2bStandalone.ps1,Fast6e2cIndex.ps1,Fast6e2cRuntime.ps1,Fast6e2dImport.ps1,Fast6e2eRoutes.ps1,Invoke-OPAFast6e2b1Lifecycle.ps1,Invoke-OPAFast6e2b2Plans.ps1,Invoke-OPAFast6e2bStandalone.ps1,Invoke-OPAFast6e2cIndex.ps1,Invoke-OPAFast6e2dImport.ps1,Invoke-OPAFast6e2eRoutes.ps1,Test-OPAFast6e1LiveHistory.ps1'
         foreach($item in $names){
             $code=[IO.File]::ReadAllText($item.FullName)
             $code | Should -Not -Match 'Get-Fast1SafeSnapshot|Get-OPAArchiveCandidates|\.Move\(|\.GetTable\(|Write-Fast5Record|Enable-Fast6e2Fence|OPAFast6e2Writer'

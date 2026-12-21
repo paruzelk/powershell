@@ -228,16 +228,23 @@ function Invoke-OPAFast6e2bPlan {
         $r.Eligible=$s.Eligible;$r.MissingSearchKey=$s.Missing;$r.DuplicateSourceKey=$s.Duplicate
         $r.UnknownSize=$s.Unknown;$r.MetadataSkipped=$s.Skipped
         Set-OPAFast6e2bPhase $clock RoutePlanningMs
-        $plan=New-Fast6cRoutePlan -SourcePst $source -Folders $folders -Candidates $s.Candidates -ArchiveParts @() -Cutoff $Cutoff -BatchSize $BatchSize
+        $checkRoutes=$null -ne $History -and $History.ContainsKey('Routes')
+        $archiveParts=@()
+        if($checkRoutes){$archiveParts=$History.Routes.Parts}
+        $plan=New-Fast6cRoutePlan -SourcePst $source -Folders $folders -Candidates $s.Candidates -ArchiveParts $archiveParts -Cutoff $Cutoff -BatchSize $BatchSize
         Set-OPAFast6e2bPhase $clock MetadataAllocationMs
         $disk=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($source))
-        $allocation=New-Fast6d1MetadataAllocation -SourcePst $source -RoutePlan $plan -ArchiveParts @() -Metadata $s.Metadata -KeyCounts $d.KeyCounts -FreeBytes $disk.AvailableFreeSpace
+        $allocation=New-Fast6d1MetadataAllocation -SourcePst $source -RoutePlan $plan -ArchiveParts $archiveParts -Metadata $s.Metadata -KeyCounts $d.KeyCounts -FreeBytes $disk.AvailableFreeSpace
         $summary=Get-Fast6d1MetadataSummary $allocation
         if($summary.MetadataSkipped -or $summary.Selected -ne $s.Candidates.Count -or $summary.Selected -ne ($summary.Allocated+$summary.CapacityDeferred)){throw 'StandaloneAllocationAccounting'}
         if($null -ne $ReaderChannel){
             Set-OPAFast6e2bPhase $clock PlanComparisonMs
             $ReaderChannel.PlanHash=Get-OPAFast6e2b2PlanHash $s.Candidates $allocation.Allocation
             $ReaderChannel.SnapshotHash=[string]$d.Hierarchy+'/'+$native.Digest
+        }
+        if($checkRoutes){
+            Set-OPAFast6e2bPhase $clock DestinationMs
+            Invoke-OPAFast6e2eProbe $History $session $folders $allocation.Allocation $Cutoff $TimeoutSeconds $ReaderChannel
         }
         Set-OPAFast6e2bPhase $clock RecheckMs
         Assert-Fast6e1SourceContext $session.Namespace $source $ProfileName $ctx

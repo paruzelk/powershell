@@ -138,6 +138,7 @@ function Get-Fast6e1DestinationBinding($Namespace,[string]$SourceStoreId,[string
         $root=$dest.GetRootFolder();$current=$root
         Assert-Fast2cHex ([string]$root.EntryID)
         if([string]$root.StoreID -ine $sid){throw 'Fast6e1DestinationRoot'}
+        $depth=0
         foreach($segment in $Segments){
             if(-not $segment){throw 'Fast6e1EmptySegment'}
             $children=$current.Folders;$held.Add($children)
@@ -146,12 +147,12 @@ function Get-Fast6e1DestinationBinding($Namespace,[string]$SourceStoreId,[string
                 $child=$children.Item($i)
                 if([string]$child.Name -ieq $segment){$held.Add($child);$next=$child;$count++}else{Release-Fast6c1Com $child}
             }
-            if($count -eq 0){return [pscustomobject]@{State='FolderMissing';StoreId=$sid;RootId=[string]$root.EntryID}}
+            if($count -eq 0){return [pscustomobject]@{State='FolderMissing';StoreId=$sid;RootId=[string]$root.EntryID;ParentId=[string]$current.EntryID;MissingSegments=($Segments.Count-$depth)}}
             if($count -ne 1 -or [string]$next.StoreID -ine $sid -or [int]$next.DefaultItemType -ne 0){throw 'Fast6e1DestinationFolder'}
             Assert-Fast2cHex ([string]$next.EntryID)
             $parent=$null
             try{$parent=$next.Parent;if([string]$parent.EntryID -ine [string]$current.EntryID -or [string]$parent.StoreID -ine $sid){throw 'Fast6e1DestinationParent'}}finally{Release-Fast6c1Com $parent}
-            $current=$next
+            $current=$next;$depth++
         }
         [pscustomobject]@{State='FolderBound';StoreId=$sid;RootId=[string]$root.EntryID;FolderId=[string]$current.EntryID;WriterPermit=$false}
     }finally{
