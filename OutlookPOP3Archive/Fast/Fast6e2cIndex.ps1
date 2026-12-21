@@ -26,15 +26,6 @@ function Invoke-OPAFast6e2cIndex {
     param([string]$SourcePst,[string]$ProfileName,[bool]$TestConfirmed,[datetime]$Cutoff,
           [ValidateRange(1,500)][int]$BatchSize,[ValidateRange(5,300)][int]$TimeoutSeconds,[switch]$Fixture,[switch]$UseSafeIndex,[switch]$ImportSafeHistory)
     $watch=[Diagnostics.Stopwatch]::StartNew()
-    if($UseSafeIndex){
-        $r.Schema='OPA.Fast6e2d.Import.1'
-        foreach($name in @('SafeIndexBytes','SafeCheckpoints','SafeMoved','SafeArchivePaths','SafeExclusions','SafeDeferred','SafeHeld','SafeThreat','CacheWrites','SafeIndexMs')){
-            $r | Add-Member NoteProperty $name 0
-        }
-        $r | Add-Member NoteProperty SafeIndexMode 'None'
-        $r | Add-Member NoteProperty SafeIndexDigest ''
-        $r | Add-Member NoteProperty ProofReplayStatus 'NotRun'
-    }
     $lease=$null
     $r=[pscustomobject]@{
         Schema='OPA.Fast6e2c.Index.1';Status='Blocked';Stage='Input';Reason='Input';Fixture=[bool]$Fixture
@@ -46,6 +37,15 @@ function Invoke-OPAFast6e2cIndex {
         SnapshotStable=$null;PlanStable=$null;ShutdownVerified=$false;FirstPlanMs=$null;RepeatMedianMs=$null
         PlansTotalMs=0.0;ShutdownMs=$null;MapiUninitializeMs=$null;TotalMs=0.0;Samples=@();Groups=@()
         WriterPermit=$false;WriterLaunches=0;MoveInvocations=0;JournalWrites=0;CreatedFolders=0;ProductionReady=$false
+    }
+    if($UseSafeIndex){
+        $r.Schema='OPA.Fast6e2d.Import.1'
+        foreach($name in @('SafeIndexBytes','SafeCheckpoints','SafeMoved','SafeArchivePaths','SafeExclusions','SafeDeferred','SafeHeld','SafeThreat','CacheWrites','SafeIndexMs')){
+            $r | Add-Member NoteProperty $name 0
+        }
+        $r | Add-Member NoteProperty SafeIndexMode 'None'
+        $r | Add-Member NoteProperty SafeIndexDigest ''
+        $r | Add-Member NoteProperty ProofReplayStatus 'NotRun'
     }
     try{
         if(-not $TestConfirmed -or -not $ProfileName.Trim() -or $ProfileName -ieq 'OPA-FAST2C'){throw 'ExplicitTestOnly'}
