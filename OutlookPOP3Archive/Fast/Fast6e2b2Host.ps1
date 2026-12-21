@@ -133,9 +133,9 @@ function Invoke-OPAFast6e2b2Plans {
         [void](Get-Fast6e2Context $source $ProfileName)
         $r.Stage='ReaderStartup'
         $build=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'BUILD-INFO.json') -Raw | ConvertFrom-Json
-        if($build.Build -cnotin @('FAST6e2b2','FAST6e2c','FAST6e2d','FAST6e2e') -or ($null -ne $History -and $build.Build -cnotin @('FAST6e2c','FAST6e2d','FAST6e2e'))){throw 'PlanHostBuild'}
+        if($build.Build -cnotin @('FAST6e2b2','FAST6e2c','FAST6e2d','FAST6e2e','FAST6e2f') -or ($null -ne $History -and $build.Build -cnotin @('FAST6e2c','FAST6e2d','FAST6e2e','FAST6e2f'))){throw 'PlanHostBuild'}
         $routes=$null -ne $History -and $History.ContainsKey('Routes')
-        if($routes -and $build.Build -cne 'FAST6e2e'){throw 'RouteBuild'}
+        if($routes -and $build.Build -cnotin @('FAST6e2e','FAST6e2f')){throw 'RouteBuild'}
         $passes=if($routes){2}else{5}
         $reader=Open-Fast6d3Binary 'OPAFast6d1Reader.exe'
         $ch=Open-OPAFast6e2b2Channel $reader.Path $TimeoutSeconds -Fixture:$Fixture

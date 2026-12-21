@@ -1,7 +1,11 @@
 ﻿#requires -Version 5.1
 . (Join-Path $PSScriptRoot 'Fast6d3Journal.ps1')
 
-function ConvertTo-Fast6eStamp([string]$Value){
+function ConvertTo-Fast6eStamp($Value){
+    # Some JSON readers materialize UTC timestamps. Casting these to a
+    # localized string first would lose fractional seconds and the offset.
+    if($Value -is [datetimeoffset]){return $Value.ToUniversalTime()}
+    if($Value -is [datetime]){return [datetimeoffset]::new($Value).ToUniversalTime()}
     $stamp=[datetimeoffset]::MinValue
     if(-not [datetimeoffset]::TryParse($Value,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::None,[ref]$stamp)){throw 'Fast6eRetryTime'}
     return $stamp.ToUniversalTime()
@@ -9,7 +13,7 @@ function ConvertTo-Fast6eStamp([string]$Value){
 function Assert-Fast6eRetryEvidence($Claim,[hashtable]$Ids,[hashtable]$Keys,[hashtable]$Last){
     $refs=@{};$property=$Claim.PSObject.Properties['RetryOf'];$stamp=$null
     if($null -ne $property){
-        $stamp=ConvertTo-Fast6eStamp ([string]$Claim.ClaimUtc)
+        $stamp=ConvertTo-Fast6eStamp $Claim.ClaimUtc
         foreach($row in @($property.Value)){
             if($null -eq $row -or -not $row.EntryId -or $refs.ContainsKey($row.EntryId)){throw 'Fast6eRetryEvidence'}
             $refs[$row.EntryId]=[string]$row.PriorIntentHash
@@ -27,8 +31,8 @@ function Assert-Fast6eRetryEvidence($Claim,[hashtable]$Ids,[hashtable]$Keys,[has
     if($refs.Count -ne 0){throw 'Fast6eOrphanRetryEvidence'}
 }
 function Add-Fast6eReceiptState($Last,$Claim,$Receipt){
-    $stamp=ConvertTo-Fast6eStamp ([string]$Receipt.Record.Utc)
-    if($null -ne $Claim.Record.PSObject.Properties['ClaimUtc'] -and $stamp -lt (ConvertTo-Fast6eStamp ([string]$Claim.Record.ClaimUtc))){throw 'Fast6eReceiptTime'}
+    $stamp=ConvertTo-Fast6eStamp $Receipt.Record.Utc
+    if($null -ne $Claim.Record.PSObject.Properties['ClaimUtc'] -and $stamp -lt (ConvertTo-Fast6eStamp $Claim.Record.ClaimUtc)){throw 'Fast6eReceiptTime'}
     foreach($row in $Receipt.Record.Observation.Rows){
         $Last[$row.EntryId]=[pscustomobject]@{SearchKey=[string]$row.SearchKey;Disposition=[string]$row.Disposition;IntentHash=$Claim.Hash;Time=$stamp}
     }

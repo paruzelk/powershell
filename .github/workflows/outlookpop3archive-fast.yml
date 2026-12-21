@@ -1,4 +1,4 @@
-name: OutlookPOP3Archive FAST6e2e validate archive routes Windows
+name: OutlookPOP3Archive FAST6e2f controlled indexed pilot Windows
 on:
   push:
     branches: [feature/outlookpop3archive-2.6.5-fast]
@@ -12,10 +12,10 @@ permissions:
   contents: read
 env:
   # Update this single build label for every new Fast build; do not append the commit SHA to artifact names.
-  OPA_FAST_BUILD: FAST6e2e
+  OPA_FAST_BUILD: FAST6e2f
 jobs:
   fast1:
-    name: FAST6e2e ${{ matrix.arch }} build and synthetic checks
+    name: FAST6e2f ${{ matrix.arch }} build and synthetic checks
     runs-on: windows-2022
     timeout-minutes: 20
     strategy:
@@ -100,7 +100,7 @@ jobs:
           & ./OutlookPOP3Archive/Fast/Test-OPAFast6e1Synthetic.ps1 -Observer (Resolve-Path '_fastbuild/Release/OPAFast6e1Observer.exe').Path
           & ./OutlookPOP3Archive/Fast/Test-OPAFast6e1aSynthetic.ps1
           & ./OutlookPOP3Archive/Fast/Test-OPAFast6e2Synthetic.ps1 -Writer (Resolve-Path '_fastbuild/Release/OPAFast6e2Writer.exe').Path
-      - name: Check FAST6e1a through FAST6e2e
+      - name: Check FAST6e1a through FAST6e2f
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
@@ -120,7 +120,7 @@ jobs:
           }
           $errorsFound=@(Invoke-ScriptAnalyzer -Path "$dir/Fast1ProofReplay.ps1" -Severity Error)
           if($errorsFound.Count){$errorsFound | Format-List;throw 'PSScriptAnalyzer failed on replay'}
-          Write-Host 'FAST6e2e PSScriptAnalyzer PASS (Error severity)'
+          Write-Host 'FAST6e2f PSScriptAnalyzer PASS (Error severity)'
           $suite=Invoke-Pester -Path "$dir/Fast6e1a.Tests.ps1" -PassThru
           if($suite.Result -ne 'Passed' -or $suite.PassedCount -ne 6 -or $suite.FailedCount -ne 0){throw 'FAST6e1a Pester failed'}
           Write-Host "FAST6e1a Pester PASS $($suite.PassedCount)"
@@ -226,6 +226,30 @@ jobs:
           $r=& ./_fastartifact/Invoke-OPAFast6e2eRoutes.ps1 -SourcePst 'invalid-relative.pst' -ProfileName Fixture -ConfirmTestPst
           if($r.Status -ne 'Blocked' -or $r.Reason -ne 'PilotLocalPathRequired' -or $r.ReaderProcesses -or $r.WriterPermit -or $r.CacheWrites -or $r.AllAllocatedRowsReady){throw 'Route input gate failed'}
           Write-Host 'FAST6e2e packaged routes PASS'
+          # Only the explicit pilot entry point loads the additional writer functions.
+          & ./OutlookPOP3Archive/Fast/Build-OPAFast6e2bRuntime.ps1 -OutputDirectory $artifactRoot -PilotOnly
+          Copy-Item _fastbuild/Release/OPAFast6e2Writer.exe,OutlookPOP3Archive/Fast/Fast6e2fPilot.ps1,OutlookPOP3Archive/Fast/Invoke-OPAFast6e2fPilot.ps1,OutlookPOP3Archive/docs/FAST6e2f-PILOT.md _fastartifact/
+          $info.ExplicitTestWriterIncluded=$true
+          $info.SingleBatchPilot=$true
+          [IO.File]::WriteAllText("$pwd\_fastartifact\BUILD-INFO.json",($info | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
+          foreach($scriptFile in @(Get-ChildItem _fastartifact -File -Filter '*6e2f*.ps1') + @(Get-Item OutlookPOP3Archive/Fast/Tests/Fast6e2RouteFixture.ps1)){
+            $bytes=[IO.File]::ReadAllBytes($scriptFile.FullName)
+            if([BitConverter]::ToString($bytes,0,3) -cne 'EF-BB-BF'){throw 'Missing script BOM'}
+            $found=@(Invoke-ScriptAnalyzer -Path $scriptFile.FullName -Severity Error)
+            if($found.Count){$found | Format-List;throw 'Pilot PSScriptAnalyzer failed'}
+          }
+          $bins=@(Get-ChildItem _fastartifact -Recurse -File -Filter '*.exe' | Sort-Object Name)
+          if(($bins.Name -join ',') -cne 'OPAFast6d1Reader.exe,OPAFast6e1Observer.exe,OPAFast6e2Writer.exe'){throw 'Unexpected pilot binary'}
+          $lines=@(Get-ChildItem _fastartifact -File -Recurse -Exclude SHA256SUMS.txt | Sort-Object FullName | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(),$_.FullName.Substring($artifactRoot.Length+1).Replace('\','/') })
+          [IO.File]::WriteAllLines("$pwd\_fastartifact\SHA256SUMS.txt",[string[]]$lines,[Text.UTF8Encoding]::new($false))
+          $suite=Invoke-Pester -Path './OutlookPOP3Archive/Fast/Fast6e2f.Tests.ps1' -PassThru
+          if($suite.Result -ne 'Passed' -or $suite.PassedCount -ne 11 -or $suite.FailedCount -ne 0){throw 'FAST6e2f Pester failed'}
+          Write-Host "FAST6e2f Pester PASS $($suite.PassedCount)"
+          foreach($flags in @(@{},@{Execute=$true},@{RecoverOnly=$true})){
+            $r=& ./_fastartifact/Invoke-OPAFast6e2fPilot.ps1 -SourcePst 'invalid-relative.pst' -ProfileName Fixture -ConfirmTestPst @flags
+            if($r.Status -ne 'Blocked' -or $r.WriterLaunches -or $r.JournalWrites -or $r.CreatedFolders -or $r.ProductionReady){throw 'Pilot input gate failed'}
+          }
+          Write-Host 'FAST6e2f packaged pilot PASS'
       - uses: actions/upload-artifact@v4
         with:
           name: OutlookPOP3Archive-${{ env.OPA_FAST_BUILD }}-${{ matrix.artifact_arch }}

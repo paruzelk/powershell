@@ -52,6 +52,7 @@ function New-Fast6e2Folders($Namespace,[string]$SourceStoreId,[string]$Path,[str
         Assert-Fast2cHex ([string]$root.EntryID)
         if([string]$root.StoreID -ine $sid){throw 'Fast6e1DestinationRoot'}
         if($Expected.State -cne 'FolderMissing' -or $sid -ine $Expected.StoreId -or [string]$root.EntryID -ine $Expected.RootId){throw 'Fast6e2WrongPart'}
+        $depth=0
         foreach($segment in $Segments){
             if(-not $segment){throw 'Fast6e1EmptySegment'}
             $children=$current.Folders;$held.Add($children)
@@ -60,6 +61,14 @@ function New-Fast6e2Folders($Namespace,[string]$SourceStoreId,[string]$Path,[str
                 $child=$children.Item($i)
                 if([string]$child.Name -ieq $segment){$held.Add($child);$next=$child;$count++}else{Release-Fast6c1Com $child}
             }
+            # The first absent segment must still be under the approved parent.
+            if($Expected.PSObject.Properties['ParentId']){
+                $boundary=$Segments.Count-$Expected.MissingSegments
+                if(($depth -lt $boundary -and $count -ne 1) -or
+                   ($depth -eq $boundary -and [string]$current.EntryID -ine $Expected.ParentId) -or
+                   ($depth -ge $boundary -and $count -ne 0)){throw 'FolderParentChanged'}
+            }
+            $depth++
             if($count -eq 0){
                 $added=$children.Add($segment,6)
                 $held.Add($added)
@@ -103,7 +112,7 @@ function Read-Fast6e2Observation($Request,[string]$Nonce,[string]$Observer,[int]
     Assert-Fast3aObservation $obs @($Request.Intent.Items)
     return $obs
 }
-function Confirm-Fast6e2Pending($Session,$Lease,$Owner,$Ledger,$FolderMap,[string]$Observer,[int]$TimeoutSeconds){
+function Confirm-Fast6e2Pending($Session,$Lease,$Owner,$Ledger,$FolderMap,[string]$Observer,[int]$TimeoutSeconds,[hashtable]$SafeIds){
     $pending=$Ledger.Pending
     $claim=$pending.Claim.Record
     Assert-Fast6e2Fence $Lease $Owner $Session.Context
@@ -122,9 +131,18 @@ function Confirm-Fast6e2Pending($Session,$Lease,$Owner,$Ledger,$FolderMap,[strin
         Assert-Fast6e2Fence $Lease $Owner $Session.Context
         if($obs.Unknown){throw 'Fast6e2UnknownOutcome'}
         foreach($row in $obs.Rows){
-            if($row.Disposition -ceq 'MovedObserved' -and $Ledger.ArchiveIds.ContainsKey($ctx.DestinationStore+'|'+$row.ArchiveEntryId)){throw 'Fast6e2DuplicateDestination'}
+            if($row.Disposition -ceq 'MovedObserved' -and
+               ($Ledger.ArchiveIds.ContainsKey($ctx.DestinationStore+'|'+$row.ArchiveEntryId) -or
+                ($null -ne $SafeIds -and $SafeIds.ContainsKey($row.ArchiveEntryId)))){throw 'Fast6e2DuplicateDestination'}
         }
         $receipt=Write-Fast6d3Receipt $pending.Paths $pending.Claim $pending.Return $obs
+        if($Ledger.PSObject.Properties['Compact'] -and $Ledger.Compact){
+            # Replay just the committed group, using exactly the cold-start checks.
+            $Ledger.Pending=$null
+            Add-Fast6e2LedgerGroup $Ledger $Owner $Lease.Fast6e2Directory
+            if($Ledger.PreviousHash -cne $receipt.Hash -or $null -ne $Ledger.Pending){throw 'ReceiptReadbackFailed'}
+            return $obs
+        }
         Add-Fast6eReceiptState $Ledger.Last $pending.Claim $receipt
         foreach($row in $obs.Rows){
             if($row.Disposition -ceq 'MovedObserved'){$Ledger.ArchiveIds[$ctx.DestinationStore+'|'+$row.ArchiveEntryId]=$true}

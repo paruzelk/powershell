@@ -137,7 +137,13 @@ function Invoke-OPAFast6e2eProbe($History,$Session,$Folders,$Allocation,[datetim
             }
             $routes.Rows.Add($row)
         }
-        if($second -and $position -ne $routes.Bindings.Count){$routes.Stable=$false}
+        if($second){
+            if($position -ne $routes.Bindings.Count){$routes.Stable=$false}
+            # Private, detached metadata only. Never serialize into the public report.
+            $routes.Groups=$Allocation.Groups
+            $routes.PlanHash=$Channel.PlanHash
+            $routes.SnapshotHash=$Channel.SnapshotHash
+        }
     }finally{
         if($null -ne $binary){$binary.Lease.Dispose()}
         $routes.CheckMs+=$watch.Elapsed.TotalMilliseconds

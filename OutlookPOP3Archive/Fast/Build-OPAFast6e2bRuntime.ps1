@@ -2,11 +2,11 @@
 # CI-only assembly. Import selected function definitions, never their script
 # initializers or dot-sourced dependencies. SystemFolders also needs constants.
 [CmdletBinding()]
-param([Parameter(Mandatory=$true)][string]$OutputDirectory)
+param([Parameter(Mandatory=$true)][string]$OutputDirectory,[switch]$PilotOnly)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $dest=Join-Path $OutputDirectory 'Fast6e2bRuntime.ps1'
-if(Test-Path -LiteralPath $dest){throw 'RuntimeAlreadyExists'}
+if(-not $PilotOnly -and (Test-Path -LiteralPath $dest)){throw 'RuntimeAlreadyExists'}
 $include=[ordered]@{
     '../Core/Archive/ArchiveGrouping.ps1'=@('Get-OPAArchiveGroupParts','Get-OPAArchiveTargetPath','Get-OPAARCH8c6FolderNames')
     'Fast2cCommon.ps1'=@('Get-Fast2cLocalPath','Assert-Fast2cHex')
@@ -53,6 +53,17 @@ function Write-OPAFastRuntime($Path,$Definitions,[bool]$SystemFolders){
         }
     }
     [IO.File]::WriteAllText($Path,$scriptText.ToString(),[Text.UTF8Encoding]::new($true))
+}
+if($PilotOnly){
+    $pilot=[ordered]@{
+        'Fast5Policy.ps1'=@('Write-Fast5Record')
+        'Fast6d3Journal.ps1'=@('Open-Fast6d3RecoveryGuard','Write-Fast6d3Receipt')
+        'Fast6eJournal.ps1'=@('Add-Fast6eRetryEvidence')
+        'Fast6e2Ledger.ps1'=@('New-Fast6e2Claim')
+        'Fast6e2Live.ps1'=@('New-Fast6e2Folders','Get-Fast6e2RouteContext','Confirm-Fast6e2Pending')
+    }
+    Write-OPAFastRuntime (Join-Path $OutputDirectory 'Fast6e2fRuntime.ps1') $pilot $false
+    return
 }
 Write-OPAFastRuntime $dest $include $true
 Write-OPAFastRuntime (Join-Path $OutputDirectory 'Fast6e2cRuntime.ps1') $indexInclude $false

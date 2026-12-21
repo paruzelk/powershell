@@ -24,7 +24,7 @@ function Assert-OPAFast6e2cScope($History,$Context){
 function Invoke-OPAFast6e2cIndex {
     [CmdletBinding()]
     param([string]$SourcePst,[string]$ProfileName,[bool]$TestConfirmed,[datetime]$Cutoff,
-          [ValidateRange(1,500)][int]$BatchSize,[ValidateRange(5,300)][int]$TimeoutSeconds,[switch]$Fixture,[switch]$UseSafeIndex,[switch]$ImportSafeHistory,[switch]$CheckRoutes)
+          [ValidateRange(1,500)][int]$BatchSize,[ValidateRange(5,300)][int]$TimeoutSeconds,[switch]$Fixture,[switch]$UseSafeIndex,[switch]$ImportSafeHistory,[switch]$CheckRoutes,[hashtable]$RouteCapture)
     $watch=[Diagnostics.Stopwatch]::StartNew()
     $lease=$null
     $r=[pscustomobject]@{
@@ -64,7 +64,11 @@ function Invoke-OPAFast6e2cIndex {
         $enrolled=Test-Path -LiteralPath $journal
         if($enrolled){
             $r.Layout='FastHistory'
-            $lease=Open-Fast6e1LiveLease $source -Enrolled
+            if($null -ne $RouteCapture){
+                # The pilot owns all three handles across planning and settlement.
+                if(-not $CheckRoutes -or $RouteCapture.Lease.Source -ine $source){throw 'RouteLeaseScope'}
+                $lease=$RouteCapture.Lease
+            }else{$lease=Open-Fast6e1LiveLease $source -Enrolled}
         }else{
             Assert-OPAFast6e2bClean $source
             $r.Layout='Clean'
@@ -132,6 +136,10 @@ function Invoke-OPAFast6e2cIndex {
         if($CheckRoutes){
             if(-not $r.HistoryFiltered){throw 'IndexNotApplied'}
             Complete-OPAFast6e2eRoutes $history $r
+            if($null -ne $RouteCapture -and $enrolled -and $r.Status -in @('DiagnosticsCompleted','FixtureCompleted')){
+                $RouteCapture.History=$history
+                $RouteCapture.Manifest=$manifest
+            }
             return $r
         }
         if(-not $r.HistoryFiltered -or $r.PlansCompleted -ne 5 -or -not $r.ShutdownVerified){throw 'IndexPlanAccounting'}
@@ -143,7 +151,7 @@ function Invoke-OPAFast6e2cIndex {
     }catch{
         $r.Reason=if($_.Exception.Message -cmatch '^[A-Za-z][A-Za-z0-9]{0,63}$'){$_.Exception.Message}else{'IndexFailure'}
     }finally{
-        Close-Fast6e1LiveLease $lease
+        if($null -eq $RouteCapture){Close-Fast6e1LiveLease $lease}
         $r.TotalMs=[math]::Round($watch.Elapsed.TotalMilliseconds,3)
     }
     return $r
